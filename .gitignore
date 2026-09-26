@@ -42,6 +42,5 @@ samply-*.json
 **/fuzz/artifacts
 
 # Internal — not for public eyes
-/.claude
 /_dev
 /MEMORY.md
