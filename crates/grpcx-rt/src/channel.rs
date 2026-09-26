@@ -120,7 +120,7 @@ impl<T> Chan<T> {
             // up any value that landed in that narrow window; without
             // it the receiver would return `Disconnected` while a
             // pushed value sat in the ring forever (the v0.6 soak
-            // caught this — `REFACTOR-v2-v0.6-coverage-fuzz-mem.md`).
+            // caught this).
             if let Some(value) = self.buf.lock().unwrap().pop() {
                 return Ok(value);
             }
@@ -470,8 +470,8 @@ mod tests {
         assert_eq!(got, [0, 1, 2, 3, 4]);
     }
 
-    /// Regression — the race that the v0.6 24h soak first surfaced
-    /// (`REFACTOR-v2-v0.6-coverage-fuzz-mem.md` § T3): the receiver's
+    /// Regression — the race that the v0.6 24h soak first surfaced:
+    /// the receiver's
     /// `try_recv` would observe `senders == 0` between its own `pop`
     /// unlock and the senders-load, leaving any value pushed in that
     /// window stranded in the ring forever and returning `Disconnected`

@@ -260,7 +260,7 @@ impl CallDeadline {
 /// (ECONNREFUSED) — nobody is listening at the peer.
 /// `drive_once` fast-fails on it while the channel is
 /// handshaking and swallows it as transient once
-/// established (charter: REFACTOR-v10-econnrefused.md).
+/// established.
 pub(crate) const UDP_REFUSED: &str = "udp: connection refused";
 
 pub(crate) fn drive_once(
@@ -268,8 +268,7 @@ pub(crate) fn drive_once(
     transport: &mut dyn DatagramTransport,
     idle: u32,
 ) -> Result<u32, RpcError> {
-    // ECONNREFUSED policy (charter:
-    // REFACTOR-v10-econnrefused.md): while HANDSHAKING,
+    // ECONNREFUSED policy: while HANDSHAKING,
     // a refused datagram means nobody is listening —
     // fast-fail (TCP-connect parity). Once ESTABLISHED, a
     // stray ICMP (server restart window, off-path noise)

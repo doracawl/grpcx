@@ -636,8 +636,7 @@ impl crate::transport_common::ConnectedChannel {
     /// [`TlsTransport`](crate::TlsTransport) exactly as
     /// the h2 form does. Available when both
     /// `transport-ws-mux` and `transport-h2-tls` are on
-    /// (both default; no separate feature — recorded in
-    /// REFACTOR-v10-wsmux-tls.md).
+    /// (both default; no separate feature).
     pub fn connect_ws_mux_tls(
         addr: &str,
         tls: &grpcx_crypto::TlsConfig,

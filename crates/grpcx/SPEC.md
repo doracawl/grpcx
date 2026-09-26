@@ -250,5 +250,4 @@ TCP link).
   enforced at v1.0).
 - Interceptor / middleware hooks.
 
-Each is tracked in the v10.0 release REFACTOR's deferral
-list.
+Each is deferred past v10.0.

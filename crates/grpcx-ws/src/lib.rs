@@ -15,7 +15,7 @@
 //! bodies; each v0.x checkpoint replaces a slice with real
 //! code.
 //!
-//! Design intent (per `../../REFACTOR-v9-v0.1-bootstrap.md`):
+//! Design intent:
 //!
 //! 1. **Spec-faithful.** RFC 6455 § 5.2 frame format, § 5.3
 //!    masking, § 4 handshake, § 7 close codes. Where the

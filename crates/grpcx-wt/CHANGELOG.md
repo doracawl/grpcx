@@ -14,8 +14,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 **Project v6.0 release** — L6 closes. Stabilisation drop on
 top of v0.6: `sizes.rs` const_asserts, fuzz harness, examples,
 BUDGETS / coverage gate, ROADMAP flip. No new functional
-surface; semver-stable from here. See
-[../../REFACTOR-v6.0-release.md](../../REFACTOR-v6.0-release.md).
+surface; semver-stable from here.
 
 ### Added
 - `src/sizes.rs` — `size_of` const-asserts on the public ADTs
@@ -70,7 +69,7 @@ surface; semver-stable from here. See
 **Multi-session dispatch (`SessionMux`) + graceful close
 (`CLOSE_WEBTRANSPORT_SESSION` capsule).** Sixth L6 checkpoint.
 No lower-layer minor required — L4 1.2.0 + L5 1.2.0 surfaces
-are sufficient. See [../../REFACTOR-v6-v0.6-mux-and-close.md](../../REFACTOR-v6-v0.6-mux-and-close.md).
+are sufficient.
 
 ### Added
 - `src/capsule.rs` — RFC 9297 §3.2 capsule framer:
@@ -181,8 +180,7 @@ opens locally-initiated WT streams via `Session::open_bi` /
 `open_uni` (the `[0x54][session_id]` prefix is written
 automatically); the peer's `Session::poll` claims unknown
 streams out of L5's H/3 path, peels the prefix, and routes by
-session id. Requires `grpcx-h3` 1.1.0 (raw-stream surface). See
-[../../REFACTOR-v6-v0.4-session-state-machine.md](../../REFACTOR-v6-v0.4-session-state-machine.md).
+session id. Requires `grpcx-h3` 1.1.0 (raw-stream surface).
 
 ### Added
 - `Session::open_bi(h3) -> BidirectionalStream` — opens a new L4
@@ -307,8 +305,7 @@ is green.
 Drops the pure-function wire codec for the two WT-shaped
 wrappers that sit on top of H/3 streams (RFC 9114) and H/3
 datagrams (RFC 9297). The session state machine that uses
-them lands in v0.4. See
-[../../REFACTOR-v6-v0.2-framing.md](../../REFACTOR-v6-v0.2-framing.md).
+them lands in v0.4.
 
 ### Added
 - `src/framing.rs`:
@@ -349,8 +346,7 @@ them lands in v0.4. See
 
 **API skeleton + design docs.** First L6 checkpoint. Public
 surface frozen + doc-commented; bodies are `unimplemented!()`.
-Implementation lands across v0.2-v0.7; see
-[../../REFACTOR-v6-v0.1-bootstrap.md](../../REFACTOR-v6-v0.1-bootstrap.md).
+Implementation lands across v0.2-v0.7.
 
 ### Added
 - `Session` — WebTransport session over an H/3 connection.

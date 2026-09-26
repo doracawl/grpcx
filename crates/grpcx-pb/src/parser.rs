@@ -3,7 +3,6 @@
 // `Enum` ADTs declared in `lib.rs`.
 //
 // Grammar accepted: see `../GRAMMAR.md` § "Parser productions".
-// Tradeoffs + scope: see `../../REFACTOR-v8-v0.3-parser.md`.
 //
 // Conventions baked in:
 // - Parser emits `FieldType::Message(name)` for ALL named-type

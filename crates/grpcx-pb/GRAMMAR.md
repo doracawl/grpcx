@@ -161,9 +161,7 @@ v0.2–1.2 rejected both here with `UnsupportedFeature`.
 
 The parser walks the token stream produced by `tokenize` and
 builds the public ADTs declared in `lib.rs`. The grammar
-below is the v0.3 accept surface. Parse-and-discard / reject
-behaviour is documented in
-`../../REFACTOR-v8-v0.3-parser.md` § Scope.
+below is the v0.3 accept surface.
 
 ```
 Schema       ::= EditionLine TopLevel*

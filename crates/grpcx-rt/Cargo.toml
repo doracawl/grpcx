@@ -1,7 +1,6 @@
 [package]
 name = "grpcx-rt"
-# L2 closed at v1.0 on 2026-06-07 (v0.7 close-out, see
-# ../../REFACTOR-v2-v0.7-close-out.md). Still a literal, NOT
+# L2 closed at v1.0 on 2026-06-07 (v0.7 close-out). Still a literal, NOT
 # `version.workspace = true`: grpcx-io and grpcx-rt share semver
 # stability at v1.x but their per-crate release cadences are
 # independent — each may ship a `1.x.y` independently of the other.

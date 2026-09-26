@@ -58,8 +58,7 @@ surface is frozen with `unimplemented!()` bodies —
 `Service` trait + `Method` / `RpcKind` / `Status` /
 `StatusCode` / `Metadata` / `RpcError` ADTs + `Channel`
 + `Server` stubs + ALPN constants. Implementation lands
-across v0.2-v0.7; see
-[`../../REFACTOR-v10-v0.1-bootstrap.md`](../../REFACTOR-v10-v0.1-bootstrap.md).
+across v0.2-v0.7.
 
 ## Scope (v10 final form, see [`docs/v10-scope.md`](../../docs/v10-scope.md))
 

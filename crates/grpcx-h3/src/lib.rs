@@ -8,8 +8,7 @@
 //! streams. v0.5 ships the loopback path end-to-end: SETTINGS
 //! exchange, GET-request round-trip, GOAWAY.
 //!
-//! Design intent (per
-//! `../../REFACTOR-v5-v0.1-bootstrap.md`):
+//! Design intent:
 //!
 //! 1. Zero-alloc on the request hot path (caller-provided
 //!    buffers; v1.x adds borrow-only `FrameRef`).

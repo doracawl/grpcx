@@ -16,8 +16,7 @@ stay L7. No runtime deps; `no_std + alloc`-compatible.
 API skeleton + design docs synced 2026-06-10. The public surface
 is frozen with `unimplemented!()` bodies — `import(&str)`,
 `Schema` / `Message` / `Field` / `Enum` types, `ImportError`
-enum. Implementation lands across v0.2-v0.7; see
-[`../../REFACTOR-v8-v0.1-bootstrap.md`](../../REFACTOR-v8-v0.1-bootstrap.md).
+enum. Implementation lands across v0.2-v0.7.
 
 ## Scope (v8 final form, see [`docs/v8-scope.md`](../../docs/v8-scope.md))
 

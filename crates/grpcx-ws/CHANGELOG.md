@@ -55,9 +55,7 @@ needing `cargo update` to pick up the new resolved tree.
 
 **Project v9.0 release** — L9 closes. v0.7 stabilisation
 pass: `sizes.rs` + `examples/min_ws.rs` + `BUDGETS.md`
-filled with measured numbers. See
-[../../REFACTOR-v9-v0.7-close-out.md](../../REFACTOR-v9-v0.7-close-out.md)
-and [../../REFACTOR-v9.0-release.md](../../REFACTOR-v9.0-release.md).
+filled with measured numbers.
 
 ### Added
 - `src/sizes.rs` (~125 LoC):
@@ -137,8 +135,7 @@ and [../../REFACTOR-v9.0-release.md](../../REFACTOR-v9.0-release.md).
 Quote-aware RFC 6455 § 9.1 `Sec-WebSocket-Extensions`
 parser + formatter; strongly-typed `PermessageDeflateOffer`
 for the RFC 7692 extension. Negotiation only — real
-compression remains v1.x. See
-[../../REFACTOR-v9-v0.6-extensions.md](../../REFACTOR-v9-v0.6-extensions.md).
+compression remains v1.x.
 
 ### Added
 - `src/extensions.rs` (~370 LoC incl. 7 unit tests).
@@ -218,8 +215,7 @@ compression remains v1.x. See
 four v0.1 handshake entry-point stubs become real builders
 and parsers; the RFC 6455 § 1.3 canonical test vector is
 byte-locked. SHA-1 and base64 land as inlined `pub(crate)`
-helpers (liftable to L3 in a future layer-up patch). See
-[../../REFACTOR-v9-v0.5-handshake.md](../../REFACTOR-v9-v0.5-handshake.md).
+helpers (liftable to L3 in a future layer-up patch).
 
 ### Added
 - `src/sha1.rs` (~140 LoC incl. 4 unit tests) — RFC 3174
@@ -257,8 +253,8 @@ helpers (liftable to L3 in a future layer-up patch). See
   had `(host: &str, path: &str)`. The new
   `handshake` parameter lets the caller supply the
   `Sec-WebSocket-Key` nonce + offered subprotocols +
-  extensions. Pre-1.0 evolution; locked at v0.5 with the
-  REFACTOR + this CHANGELOG entry.
+  extensions. Pre-1.0 evolution; locked at v0.5 with
+  this CHANGELOG entry.
 
 ### Convention
 - L9 stays self-contained: SHA-1 + base64 live as
@@ -298,8 +294,7 @@ helpers (liftable to L3 in a future layer-up patch). See
 checkpoint. `Reassembler` state machine turns a stream of
 `Frame`s (data + interleaved control) into reassembled
 `Message`s per RFC 6455 § 5.4; emitted Text payloads are
-UTF-8-validated per § 5.6. See
-[../../REFACTOR-v9-v0.4-reassembly.md](../../REFACTOR-v9-v0.4-reassembly.md).
+UTF-8-validated per § 5.6.
 
 ### Added
 - `Reassembler` struct + `Reassembler::new()` /
@@ -366,8 +361,7 @@ UTF-8-validated per § 5.6. See
 The frame decoder now enforces RFC 6455 § 5.5 control-
 frame rules (FIN=1 + payload ≤ 125 bytes), and the
 `CloseCode` ADT gains a lookup table + close-payload
-codec matching RFC 6455 § 7. See
-[../../REFACTOR-v9-v0.3-control-frames.md](../../REFACTOR-v9-v0.3-control-frames.md).
+codec matching RFC 6455 § 7.
 
 ### Added
 - `Opcode::is_control(&self) -> bool` — `true` for Close /
@@ -455,8 +449,7 @@ codec matching RFC 6455 § 7. See
 **Frame codec — RFC 6455 § 5.2.** Second L9 checkpoint.
 `encode_frame` / `decode_frame` are now functional;
 callers can round-trip any single WebSocket frame through
-the public entry points. See
-[../../REFACTOR-v9-v0.2-frame-codec.md](../../REFACTOR-v9-v0.2-frame-codec.md).
+the public entry points.
 
 ### Added — `src/codec.rs` (~230 LoC incl. 3 unit tests)
 - `pub(crate) fn encode(&Frame, &mut Vec<u8>)` — packs
@@ -530,8 +523,7 @@ the public entry points. See
 **API skeleton + design docs.** First L9 checkpoint. The
 public surface is frozen and each item carries a doc
 comment, but bodies are `unimplemented!()`. Implementation
-lands across v0.2-v0.7; see
-[../../REFACTOR-v9-v0.1-bootstrap.md](../../REFACTOR-v9-v0.1-bootstrap.md).
+lands across v0.2-v0.7.
 
 ### Added
 - `Frame` — `(fin, rsv1, rsv2, rsv3, opcode, mask,

@@ -13,8 +13,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 **Project v7.0 release** — `grpcx-idl-derive` ships at v1.0
 alongside `grpcx-idl` 1.0.0. The proc-macro version stays in
-lock-step with the parent crate's L7 release cadence. See
-[../../REFACTOR-v7.0-release.md](../../REFACTOR-v7.0-release.md).
+lock-step with the parent crate's L7 release cadence.
 
 ### Added (originally in v0.1.0, 2026-06-09)
 - `#[derive(GrpcxIdl)]` proc-macro:

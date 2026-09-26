@@ -37,8 +37,7 @@ now verifies them).
   precedent: the round trip IS the layout verification).
   aarch64 numbers (243/269) come from the same asm-generic
   table as the shipped epoll/eventfd entries —
-  runtime-unverified (no arm64 Linux box), recorded in
-  `REFACTOR-v10-linux-sendmmsg.md`.
+  runtime-unverified (no arm64 Linux box).
 
 ## [1.2.0] - 2026-06-11
 
@@ -71,8 +70,7 @@ the large-payload e2e lanes.
 missing: a cross-thread reactor wakeup. Backward compatible (nothing
 removed or changed), so v1.0 callers keep working. Driven by the L2
 runtime's need to unpark its IO driver when a task is woken from another
-thread (`grpcx-rt` v0.4 channels / v0.5 multi-thread). See
-[../../REFACTOR-v1.1-waker.md](../../REFACTOR-v1.1-waker.md).
+thread (`grpcx-rt` v0.4 channels / v0.5 multi-thread).
 
 ### Added
 - **`Waker`** — `mio::Waker` parity. `Waker::new(&Registry, Token)`
@@ -113,8 +111,7 @@ stable release. Code, tests, benches, docs unchanged from `[0.10.0]`
   changes would require a v2.0 (which by the project's
   version-number-mapping rule starts the `grpcx-rt` series).
 - **Cross-platform**: Linux (epoll + io_uring), Darwin macOS / iOS
-  (kqueue), FreeBSD (kqueue). Windows IOCP is post-v1 (see
-  `REFACTOR-v1-v0.6-windows-iocp.md`).
+  (kqueue), FreeBSD (kqueue). Windows IOCP is post-v1.
 - **Zero deps** for runtime code (`[dependencies]` empty). Dev-dep
   exceptions tracked in `DEPS_AUDIT.md` (`criterion` + `mio` for
   benches; `libfuzzer-sys` for the workspace-excluded `fuzz/`

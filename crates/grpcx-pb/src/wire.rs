@@ -2,8 +2,7 @@
 //! trait + `to_proto_bytes` / `from_proto_bytes` free
 //! functions.
 //!
-//! See `../../REFACTOR-v8-v0.6-wire-shim.md` for scope notes
-//! and the v0.6 → v0.7 split rationale. v0.6 lands the
+//! v0.6 lands the
 //! primitives + trait + a hand-written demo in tests;
 //! codegen-emitted `ProtoCodec` impls land at v0.7.
 

@@ -2,9 +2,6 @@
 // into reassembled `Message`s per RFC 6455 § 5.4. Control
 // frames interleave per § 5.5 without touching the
 // fragmentation state.
-//
-// See `../../REFACTOR-v9-v0.4-reassembly.md` for design notes
-// + the full transition table.
 
 use crate::{Frame, Message, MessageKind, Opcode, WsError};
 use alloc::vec::Vec;

@@ -64,8 +64,7 @@ See [ROADMAP.md](./ROADMAP.md) for the trigger criteria between layers.
 
 - **Backends live**: Linux epoll + io_uring, Darwin kqueue, FreeBSD
   kqueue. (Windows IOCP **removed from v1 scope** — no validation
-  hardware reachable as of 2026-05-28; tracked in
-  [REFACTOR-v1-v0.6-windows-iocp.md](./REFACTOR-v1-v0.6-windows-iocp.md).)
+  hardware reachable as of 2026-05-28.)
 - **Cross-OS bench numbers** — grpcx-io at parity-or-better with mio
   on every measured op; full table in [PERFORMANCE.md](./PERFORMANCE.md).
 - **Validation hardware** — Linux on `lx64` (Debian 13 / i7-10700K),
@@ -108,7 +107,6 @@ For the `io_uring`-specific completion API on Linux, use
 - [ROADMAP.md](./ROADMAP.md) — L1 → L10 layer triggers + project priorities
 - [PERFORMANCE.md](./PERFORMANCE.md) — Cross-OS bench numbers + methodology
 - [docs/v1-scope.md](./docs/v1-scope.md) — Current version scope (v1 = L1)
-- [REFACTOR-v1-v0.X-*.md](./) — Per-checkpoint design notes (1 per closed checkpoint)
 
 ## License
 

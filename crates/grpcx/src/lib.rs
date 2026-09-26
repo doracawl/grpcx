@@ -20,7 +20,7 @@
 //! every public item with `unimplemented!()` bodies; each
 //! v0.x checkpoint replaces a slice with real code.
 //!
-//! Design intent (per `../../REFACTOR-v10-v0.1-bootstrap.md`):
+//! Design intent:
 //!
 //! 1. **Compose, don't reimplement.** L10 sits on top of
 //!    L4-L9; it doesn't reimplement QUIC / HTTP/3 /

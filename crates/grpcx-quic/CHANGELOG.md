@@ -314,7 +314,7 @@ wires the existing `Frame::Datagram` codec (in place since
 v0.4) into the connection state machine so the upper layer
 (L5 `grpcx-h3` 1.2.0 + L6 `grpcx-wt` 0.5.0) can use H/3
 datagrams. Same dependency pattern L4 1.0 → 1.1.0 followed
-during L5 v0.5. See [../../REFACTOR-v6-v0.5-datagrams.md](../../REFACTOR-v6-v0.5-datagrams.md).
+during L5 v0.5.
 
 ### Added
 - `QuicConnection::send_datagram(payload) -> Result<(), Error>`
@@ -385,8 +385,6 @@ peer side. No breaking changes to the 1.0.0 surface.
 **Project v4.0 release** — L4 closes. Stabilisation drop:
 coverage gate cleared, fuzz harness in place, MEM + BINSIZE
 numbers landed in `BUDGETS.md`, `compare_quinn` harness compiles.
-See [../../REFACTOR-v4-v0.7-close-out.md](../../REFACTOR-v4-v0.7-close-out.md)
-and [../../REFACTOR-v4.0-release.md](../../REFACTOR-v4.0-release.md).
 
 ### Added
 - `src/sizes.rs` — `size_of` const-asserts on the public ADTs
@@ -470,8 +468,7 @@ and [../../REFACTOR-v4.0-release.md](../../REFACTOR-v4.0-release.md).
 
 **Connection state machine + full handshake to 1-RTT +
 bidirectional STREAM round-trip**. The first L4 checkpoint where
-the wire is actually carrying a QUIC connection end-to-end. See
-[../../REFACTOR-v4-v0.6-connection.md](../../REFACTOR-v4-v0.6-connection.md).
+the wire is actually carrying a QUIC connection end-to-end.
 
 ### Added
 - `QuicConnection` (`src/connection.rs`) — owns a
@@ -529,8 +526,7 @@ the wire is actually carrying a QUIC connection end-to-end. See
 
 Initial packet build + parse helpers (composes v0.2-v0.4 primitives)
 and an L3 ↔ L4 end-to-end integration test carrying a real TLS 1.3
-ClientHello through a QUIC Initial packet round-trip. See
-[../../REFACTOR-v4-v0.5-initial-packet.md](../../REFACTOR-v4-v0.5-initial-packet.md).
+ClientHello through a QUIC Initial packet round-trip.
 
 ### Partition reshuffle
 - `docs/v4-scope.md`'s v0.5 was "loss recovery + congestion
@@ -582,8 +578,7 @@ ClientHello through a QUIC Initial packet round-trip. See
 ## [0.4.0] - 2026-06-07
 
 Frame codec — RFC 9000 §19 + RFC 9221 DATAGRAM. Owned `Frame`
-enum + `encode_frame` / `decode_frame`. See
-[../../REFACTOR-v4-v0.4-frame-codec.md](../../REFACTOR-v4-v0.4-frame-codec.md).
+enum + `encode_frame` / `decode_frame`.
 
 ### Added
 - `frame` module — `Frame` enum (one variant per RFC 9000 §19
@@ -618,8 +613,7 @@ enum + `encode_frame` / `decode_frame`. See
 
 Packet protection — RFC 9001 §5.3 (AEAD) + §5.4 (header
 protection). Consumes the new `grpcx-crypto 1.1` minor that adds
-`quic::header_protect_mask`. See
-[../../REFACTOR-v4-v0.3-packet-protection.md](../../REFACTOR-v4-v0.3-packet-protection.md).
+`quic::header_protect_mask`.
 
 ### Added
 - `protection` module — `AeadSuite` enum (`Aes128Gcm` /
@@ -657,8 +651,7 @@ First implementation drop — the **unprotected** wire forms: RFC
 9000 §16 varint codec + packet-header encode/decode (Long header
 Initial / 0-RTT / Handshake + Short header 1-RTT). AEAD packet
 protection + header-protection are deferred to v0.3 so this
-checkpoint stays digestible. See
-[../../REFACTOR-v4-v0.2-packet-header.md](../../REFACTOR-v4-v0.2-packet-header.md).
+checkpoint stays digestible.
 
 ### Added
 - `varint` module — RFC 9000 §16 variable-length integer codec
@@ -695,11 +688,8 @@ checkpoint stays digestible. See
 ## [0.1.0] - 2026-06-07
 
 L4 bootstrap — `grpcx-quic` crate skeleton, API trait design,
-design docs synced. The four-doc bootstrap pattern that L1 + L2 +
-L3 followed (`ROADMAP § Lx` + `docs/vN-scope.md` +
-`REFACTOR-vN-v0.1-bootstrap.md`; no `DEPS_AUDIT` exception needed
-— L4 has no external runtime dep). See
-[../../REFACTOR-v4-v0.1-bootstrap.md](../../REFACTOR-v4-v0.1-bootstrap.md).
+design docs synced, following the same bootstrap pattern as L1 + L2 +
+L3 (no `DEPS_AUDIT` exception needed — L4 has no external runtime dep).
 
 ### Added
 - `src/lib.rs` API skeleton — `Endpoint`, `Connecting`,

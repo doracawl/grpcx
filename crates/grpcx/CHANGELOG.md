@@ -334,7 +334,7 @@ API change).** Rides grpcx-quic/grpcx-h3 1.4.1.
 - v0.13/v0.14 docs named "ACK coalescing" as the next
   64 KiB lever. Misrecord: L4 carries no ack machinery at
   all (lockstep-loopback semantics) — there are no ACKs
-  to coalesce. Corrected in both REFACTOR docs; real
+  to coalesce. Corrected; real
   reliability (loss detection + retransmit + acks) is an
   unscoped correctness feature, called out to the user.
 
@@ -593,8 +593,7 @@ h2c), zero added deps. See SPEC.md § grpcx/tcp-mux.
 since v10.0: the tonic-habit usability pass
 ([docs/dx-scope.md](../../docs/dx-scope.md) D1-D6) and the
 h2c transport chartered as the interop bridge to existing
-gRPC deployments
-([REFACTOR-v10-v0.8-h2-bridge.md](../../REFACTOR-v10-v0.8-h2-bridge.md)).
+gRPC deployments.
 **Gate delivered: live bidirectional interop with tonic
 over h2c** — grpcx client ↔ tonic server and tonic client
 ↔ grpcx server, 16 B / 1 KiB / 64 KiB echo + error-status
@@ -670,8 +669,7 @@ propagation (`comparators/tonic-grpcx`, `interop` bin).
 work unit 7. The charter-promoted acceptance item
 delivered: grpcx beats tonic end-to-end on small/medium
 unary payloads over real OS sockets. See BUDGETS.md
-§ "e2e vs tonic" and
-[../../REFACTOR-v10-v0.7-stabilisation.md](../../REFACTOR-v10-v0.7-stabilisation.md).
+§ "e2e vs tonic".
 
 ### Added
 - `UdpTransport` — std-UDP `DatagramTransport`
@@ -709,8 +707,7 @@ unary payloads over real OS sockets. See BUDGETS.md
 **`grpcx/ws-mux` fallback transport + ALPN negotiation** —
 work unit 6. Acceptance met: round-trip unary over
 ws-mux, including two concurrent calls multiplexed on one
-WS connection. See
-[../../REFACTOR-v10-v0.6-ws-mux.md](../../REFACTOR-v10-v0.6-ws-mux.md).
+WS connection.
 
 ### Added
 - `transport-ws-mux` cargo feature (default) — pulls only
@@ -750,8 +747,7 @@ WS connection. See
 ## [0.5.0] - 2026-06-10
 
 **Bidirectional streaming + typed `grpc-timeout`** — work
-unit 5. Acceptance met: bidi round-trip KATs. See
-[../../REFACTOR-v10-v0.5-bidi.md](../../REFACTOR-v10-v0.5-bidi.md).
+unit 5. Acceptance met: bidi round-trip KATs.
 
 ### Added
 - `Channel::begin_bidi` / `Channel::send_bidi_message` /
@@ -773,8 +769,7 @@ unit 5. Acceptance met: bidi round-trip KATs. See
 
 **Server-streaming + client-streaming over `grpcx/h3`** —
 work unit 4. Acceptance met: round-trip KATs for both
-shapes on the loopback harness. See
-[../../REFACTOR-v10-v0.4-streaming.md](../../REFACTOR-v10-v0.4-streaming.md).
+shapes on the loopback harness.
 
 ### Added
 - `Service::dispatch_streaming` (default method —
@@ -819,8 +814,7 @@ transport edge: L3 (TLS) + L4 (QUIC) + L5 (HTTP/3) wired
 behind the new `transport-h3` feature (default-on).
 Acceptance met: local loopback unary RPC succeeds — both
 the single-thread sans-IO drive and the two-thread
-blocking facade. See
-[../../REFACTOR-v10-v0.3-unary-h3.md](../../REFACTOR-v10-v0.3-unary-h3.md).
+blocking facade.
 
 ### Added
 - `transport-h3` cargo feature (default) — pulls
@@ -865,8 +859,7 @@ blocking facade. See
 message codec + HTTP/3-shaped header/trailer mapping, per
 [SPEC.md](./SPEC.md). 22 wire KATs including the gRPC-spec
 unary frame vector (byte-identical with tonic for the
-same payload). See
-[../../REFACTOR-v10-v0.2-wire-framing.md](../../REFACTOR-v10-v0.2-wire-framing.md).
+same payload).
 
 ### Added
 - `src/framing.rs` — `MessageFrame` + `encode_frame` /
@@ -899,8 +892,7 @@ same payload). See
 **API skeleton + design docs.** First L10 checkpoint. The
 public surface is frozen and each item carries a doc
 comment, but bodies are `unimplemented!()`. Implementation
-lands across v0.2-v0.7; see
-[../../REFACTOR-v10-v0.1-bootstrap.md](../../REFACTOR-v10-v0.1-bootstrap.md).
+lands across v0.2-v0.7.
 
 ### Added
 - `Service` — trait for server-side method dispatch.

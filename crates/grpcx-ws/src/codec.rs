@@ -2,11 +2,9 @@
 // `encode_frame` / `decode_frame` entry points exported
 // from `lib.rs`.
 //
-// See `../../REFACTOR-v9-v0.2-frame-codec.md` for design
-// notes, the smallest-form enforcement rule, and the
-// masking convention (`Frame.payload` is always the
+// Masking convention: `Frame.payload` is always the
 // unmasked form; the codec applies/undoes masking on
-// encode/decode).
+// encode/decode.
 
 use crate::{Frame, Opcode, WsError};
 use alloc::vec::Vec;

@@ -31,9 +31,7 @@ targets, zero crash / leak / OOM; **16 h+ stress soak** clean against
 the fixed code (the soak surfaced and closed a real
 `Chan::try_recv` TOCTOU race in ≈ 1 h on the first run; the fix +
 deterministic regression test landed before re-running). See
-[`CHANGELOG.md`](./CHANGELOG.md) for the per-checkpoint trail and
-[`../../REFACTOR-v2-v0.7-close-out.md`](../../REFACTOR-v2-v0.7-close-out.md)
-for the L2 close-out.
+[`CHANGELOG.md`](./CHANGELOG.md) for the per-checkpoint trail.
 
 Stability promise: v1.x patch / minor releases preserve the public
 surface above. Breaking changes require a `grpcx-rt` v2.0. The

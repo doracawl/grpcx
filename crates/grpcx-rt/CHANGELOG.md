@@ -14,8 +14,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 **L2 closed; semver-stable.** Project v2.0 release — `grpcx-rt` joins
 `grpcx-io` on the v1.x line. The v0.6 stabilisation + v0.7 close-out
 together meet the lab-internal v2 trigger; this release is the
-SemVer anchor. See
-[../../REFACTOR-v2-v0.7-close-out.md](../../REFACTOR-v2-v0.7-close-out.md).
+SemVer anchor.
 
 ### Added
 - `crates/grpcx-rt/benches/compare_tokio.rs` — head-to-head bench
@@ -48,8 +47,7 @@ SemVer anchor. See
 
 Stabilisation pass — coverage ≥ 95 %, 24 h cumulative fuzz, 24 h
 stress soak, MEM/BINSIZE re-measure. The soak surfaced and fixed a
-real v0.5 race in `Chan::try_recv`. See
-[../../REFACTOR-v2-v0.6-coverage-fuzz-mem.md](../../REFACTOR-v2-v0.6-coverage-fuzz-mem.md).
+real v0.5 race in `Chan::try_recv`.
 
 ### Fixed
 - **`channel::Chan::try_recv` TOCTOU race** (caught by the v0.6 soak
@@ -92,8 +90,7 @@ real v0.5 race in `Chan::try_recv`. See
 
 Multi-thread work-stealing runtime (design intent #4) — a worker pool
 over the lock-free Chase-Lev deque plus a dedicated reactor/timer driver
-thread, on a separate track from the v0.2 `current_thread` executor. See
-[../../REFACTOR-v2-v0.5-multithread-executor.md](../../REFACTOR-v2-v0.5-multithread-executor.md).
+thread, on a separate track from the v0.2 `current_thread` executor.
 
 ### Added
 - `runtime` module (std-backed): `Runtime` (`new(workers)`, `block_on`,
@@ -150,8 +147,7 @@ thread, on a separate track from the v0.2 `current_thread` executor. See
 ## [0.4.0] - 2026-05-29
 
 Channels (`mpsc` + `oneshot`, fixed-size ring) + cross-thread unpark via
-`grpcx_io::Waker`. First checkpoint that works across threads. See
-[../../REFACTOR-v2-v0.4-channels.md](../../REFACTOR-v2-v0.4-channels.md).
+`grpcx_io::Waker`. First checkpoint that works across threads.
 
 ### Added
 - `channel` module: bounded **mpsc** (`channel<T>(cap)`, `Sender`
@@ -183,8 +179,7 @@ Channels (`mpsc` + `oneshot`, fixed-size ring) + cross-thread unpark via
 ## [0.3.0] - 2026-05-29
 
 Static-layer hierarchical timing wheel (design intent #3) + the time
-API. See
-[../../REFACTOR-v2-v0.3-timer-wheel.md](../../REFACTOR-v2-v0.3-timer-wheel.md).
+API.
 
 ### Added
 - `timer` module (`no_std`): a 6-level × 64-slot hierarchical timing
@@ -217,8 +212,7 @@ API. See
 ## [0.2.0] - 2026-05-29
 
 L2 first runnable runtime: single-thread `current_thread` executor +
-`block_on` + reactor (`Waker` ↔ `grpcx-io::Poll`) integration. See
-[../../REFACTOR-v2-v0.2-current-thread-executor.md](../../REFACTOR-v2-v0.2-current-thread-executor.md).
+`block_on` + reactor (`Waker` ↔ `grpcx-io::Poll`) integration.
 
 ### Added
 - `executor` module (std-backed): the real `block_on`, `spawn`,
@@ -254,8 +248,7 @@ L2 first runnable runtime: single-thread `current_thread` executor +
 
 L2 bootstrap. Freezes the **public API shape** for the async runtime;
 no implementation yet. Opens the v2.x series after L1 (`grpcx-io`)
-closed at v1.0 the same day. See
-[../../REFACTOR-v2-v0.1-L2-bootstrap.md](../../REFACTOR-v2-v0.1-L2-bootstrap.md).
+closed at v1.0 the same day.
 
 ### Added
 - Crate skeleton: `Cargo.toml` (full published metadata, literal
@@ -277,8 +270,7 @@ closed at v1.0 the same day. See
   (slab-pool tasks; fixed-size ring channels; static-layer timer
   wheel; dual-track work-stealing scheduler; scoped `no_std`;
   monomorphization over `dyn`; `core::task::Waker` + custom
-  `RawWakerVTable`; `block_on` via `Poll`, not condvar). Full
-  rationale in `REFACTOR-v2-v0.1-L2-bootstrap.md`.
+  `RawWakerVTable`; `block_on` via `Poll`, not condvar).
 
 ### Notes
 - v0.1 trigger gate green: `cargo check`/`clippy`/`doc`/`fmt` clean on

@@ -756,7 +756,7 @@ pub(crate) fn munmap(addr: *mut u8, len: usize) -> IoResult<()> {
 // loopback round-trip KATs (tests/udp_batch_linux.rs);
 // aarch64 numbers come from the asm-generic table (same
 // source as the epoll/eventfd numbers above) — runtime-
-// unverified, recorded in REFACTOR-v10-linux-sendmmsg.md.
+// unverified.
 // ============================================================
 
 /// `struct iovec` — LP64.

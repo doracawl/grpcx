@@ -17,8 +17,7 @@
 //! suits the in-memory loopback bus today and the future
 //! `grpcx-io` UDP socket binding equally well.
 //!
-//! Design intent (per
-//! `../../REFACTOR-v4-v0.1-bootstrap.md`):
+//! Design intent:
 //!
 //! 1. Zero-alloc on the packet hot path (caller-provided buffers
 //!    on the wire-format layer; v1.x adds borrow-only `FrameRef`).

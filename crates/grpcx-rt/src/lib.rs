@@ -21,7 +21,7 @@
 //! dispatch to whichever runtime is current; [`yield_now`] plus a
 //! cooperative budget keep a busy task from starving its worker's peers.
 //!
-//! See `../../docs/v2-scope.md` and the per-checkpoint `REFACTOR-v2-*.md`.
+//! See `../../docs/v2-scope.md`.
 
 extern crate alloc;
 

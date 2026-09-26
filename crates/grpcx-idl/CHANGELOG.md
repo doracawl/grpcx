@@ -14,9 +14,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 **Project v7.0 release** — L7 closes. Final stabilisation drop:
 fuzz harness in place, `sizes.rs` const-asserts +
 `report_internal_sizes`, MEM + BINSIZE numbers in `BUDGETS.md`,
-coverage ≥ 95 % (96.75 % lines). See
-[../../REFACTOR-v7-v0.7-close-out.md](../../REFACTOR-v7-v0.7-close-out.md)
-and [../../REFACTOR-v7.0-release.md](../../REFACTOR-v7.0-release.md).
+coverage ≥ 95 % (96.75 % lines).
 
 ### Added
 - `src/sizes.rs` — `size_of` const-asserts on public ADTs
@@ -70,8 +68,7 @@ and [../../REFACTOR-v7.0-release.md](../../REFACTOR-v7.0-release.md).
 `Archive` / `Serialize` / `Deserialize` impls for user-defined
 structs (named fields) + enums (unit variants + single-payload
 tuple variants). The macro emits exactly the shape the v0.2-v0.5
-hand-rolled impls produce. See
-[../../REFACTOR-v7-v0.6-derive.md](../../REFACTOR-v7-v0.6-derive.md).
+hand-rolled impls produce.
 
 ### Added
 - `grpcx-idl-derive` 0.1.0 — new workspace member, `proc-macro = true`:
@@ -114,8 +111,7 @@ hand-rolled impls produce. See
 
 **Tagged unions — `Option<T>` + `Result<T, E>`.** Fifth L7
 checkpoint. Locks the wire format for enums with payloads;
-user-defined enums wait for v0.6's derive macro. See
-[../../REFACTOR-v7-v0.5-tagged-unions.md](../../REFACTOR-v7-v0.5-tagged-unions.md).
+user-defined enums wait for v0.6's derive macro.
 
 ### Added
 - `src/tagged.rs`:
@@ -164,8 +160,7 @@ user-defined enums wait for v0.6's derive macro. See
 checkpoint. First taste of pointer-shaped layout: a `u32 LE`
 length prefix + N payload bytes. Scope-cut to byte/UTF-8
 payloads — typed `Vec<T>` for `T ≠ u8` defers to v0.5+ (needs
-alignment padding when `align_of::<T::Archived>() > 4`). See
-[../../REFACTOR-v7-v0.4-varlen.md](../../REFACTOR-v7-v0.4-varlen.md).
+alignment padding when `align_of::<T::Archived>() > 4`).
 
 ### Added
 - `src/varlen.rs`:
@@ -213,8 +208,7 @@ alignment padding when `align_of::<T::Archived>() > 4`). See
 **Fixed-size composite types — tuples 2-8 + fixed arrays.**
 Third L7 checkpoint. The wire format follows `#[repr(C)]`
 layout: fields at offsets multiples of their own alignment,
-explicit zero padding between fields and trailing. See
-[../../REFACTOR-v7-v0.3-composites.md](../../REFACTOR-v7-v0.3-composites.md).
+explicit zero padding between fields and trailing.
 
 ### Added
 - `src/composite.rs` (new module):
@@ -261,7 +255,7 @@ explicit zero padding between fields and trailing. See
 **Wire format spec + primitive codec.** Second L7 checkpoint.
 Locks the little-endian fixed-width wire format and lights up
 `Archive` / `Serialize` / `Deserialize` for the 13 numeric
-primitives + `bool`. See [../../REFACTOR-v7-v0.2-primitives.md](../../REFACTOR-v7-v0.2-primitives.md).
+primitives + `bool`.
 
 ### Added
 - `WIRE_FORMAT.md` at crate root — endianness rule, alignment
@@ -305,7 +299,7 @@ primitives + `bool`. See [../../REFACTOR-v7-v0.2-primitives.md](../../REFACTOR-v
 **API skeleton + design docs.** First L7 checkpoint. The public
 surface is frozen and each item carries a doc comment, but
 bodies are `unimplemented!()`. Implementation lands across
-v0.2-v0.7; see [../../REFACTOR-v7-v0.1-bootstrap.md](../../REFACTOR-v7-v0.1-bootstrap.md).
+v0.2-v0.7.
 
 ### Added
 - `Archive` — trait marking a Rust type as having a defined

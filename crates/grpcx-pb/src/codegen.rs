@@ -1,9 +1,6 @@
 //! Codegen: resolved `Schema` → L7 IDL Rust source string.
 //!
-//! See `../../REFACTOR-v8-v0.5-codegen.md` for the original
-//! v0.5 design + tradeoffs and
-//! `../../REFACTOR-v8-v0.7-close-out.md` for the v0.7
-//! `ProtoCodec` emission extension (closes the v0.5 enum-
+//! Includes the v0.7 `ProtoCodec` emission extension (closes the v0.5 enum-
 //! value-lost limitation + the v0.6 codegen-emit gap).
 
 use crate::{Enum, Field, FieldType, Label, Message, Schema};

@@ -18,9 +18,7 @@
 //! over `*ring*`. The trait API shape is **the final self-impl's
 //! shape**; the wrapper hides ring behind it. When the self-
 //! implementation lands (post external-cryptographer review),
-//! swapping implementations is a drop-in. See
-//! [`../../REFACTOR-v3-v0.1-bootstrap.md`](../../../REFACTOR-v3-v0.1-bootstrap.md)
-//! and [`../../REFACTOR-v3-v0.2-aead-hash-hmac-hkdf.md`](../../../REFACTOR-v3-v0.2-aead-hash-hmac-hkdf.md).
+//! swapping implementations is a drop-in.
 
 extern crate alloc;
 

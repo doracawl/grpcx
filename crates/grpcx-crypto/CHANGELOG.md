@@ -45,8 +45,7 @@ self even on failure).
 **Additive minor** — exposes `rustls::quic` per-encryption-level
 keys for L4 `grpcx-quic` v0.6's Connection state machine.
 Backwards compatible (nothing removed or changed); v1.0 / v1.1
-callers unchanged. See
-[../../REFACTOR-v4-v0.6-connection.md](../../REFACTOR-v4-v0.6-connection.md).
+callers unchanged.
 
 ### Added
 - `quic_handshake` module — `QuicEndpoint` wraps
@@ -79,8 +78,7 @@ callers unchanged. See
 **Additive minor** — fills the one QUIC primitive the v1.0 surface
 was missing: header-protection mask. Backwards compatible
 (nothing removed or changed); driven by L4 `grpcx-quic` v0.3's
-need for it on the packet protection / unprotection hot path. See
-[../../REFACTOR-v4-v0.3-packet-protection.md](../../REFACTOR-v4-v0.3-packet-protection.md).
+need for it on the packet protection / unprotection hot path.
 
 ### Added
 - `quic::HpSuite` enum — `Aes128` / `Aes256` / `ChaCha20`, the
@@ -99,9 +97,7 @@ need for it on the packet protection / unprotection hot path. See
 **L3 closed; semver-stable** (interim wrapper form). Project v3.0
 release — `grpcx-crypto` joins `grpcx-io` and `grpcx-rt` on the
 v1.x line. The v0.6 stabilisation + v0.7 close-out together meet
-the lab-internal v3 trigger; this release is the SemVer anchor. See
-[../../REFACTOR-v3-v0.7-close-out.md](../../REFACTOR-v3-v0.7-close-out.md)
-and [../../REFACTOR-v3.0-release.md](../../REFACTOR-v3.0-release.md).
+the lab-internal v3 trigger; this release is the SemVer anchor.
 
 ### Added
 - `crates/grpcx-crypto/benches/compare_rustls.rs` — head-to-head
@@ -151,8 +147,7 @@ and [../../REFACTOR-v3.0-release.md](../../REFACTOR-v3.0-release.md).
 
 Stabilisation pass — coverage ≥ 95 %, fuzz harness in place, MEM/BINSIZE
 numbers recorded, edge-case test coverage filled. Mirrors L2 v0.6's
-shape. See
-[../../REFACTOR-v3-v0.6-stabilisation.md](../../REFACTOR-v3-v0.6-stabilisation.md).
+shape.
 
 ### Breaking
 - `TlsConfig::server(cert_chain_der, private_key_der)` returns
@@ -222,8 +217,7 @@ shape. See
 
 QUIC v1 key-derivation hooks land per RFC 9001 §5. L4
 (`grpcx-quic`) can now derive its packet-protection keys
-end-to-end through the L3 wrapper. See
-[../../REFACTOR-v3-v0.5-quic-kdf.md](../../REFACTOR-v3-v0.5-quic-kdf.md).
+end-to-end through the L3 wrapper.
 
 ### Added
 - `quic::INITIAL_SALT_V1` — RFC 9001 §5.2 v1 initial salt as a
@@ -265,8 +259,7 @@ TLS 1.3 connection wrapper lands. `TlsConfig` / `ClientHandshake` /
 `ServerHandshake` / `TlsConnection` are now backed by `rustls 0.23`
 (`ClientConfig` / `ServerConfig` / `ClientConnection` / `ServerConnection`).
 The first checkpoint where the L3 wrapper talks TLS, not just
-primitives. See
-[../../REFACTOR-v3-v0.4-tls13.md](../../REFACTOR-v3-v0.4-tls13.md).
+primitives.
 
 ### Added
 - `TlsConfig::client()` — empty trust store + empty ALPN.
@@ -313,8 +306,7 @@ primitives. See
 `Kx` (X25519 / P-256 / P-384) + `Sig` (Ed25519 / ECDSA-P-256)
 wrapper bodies land over `*ring*`. RSA suites stay
 `unimplemented!()` for now (v0.4 if cert-chain verification needs
-them). See
-[../../REFACTOR-v3-v0.3-kx-sig.md](../../REFACTOR-v3-v0.3-kx-sig.md).
+them).
 
 ### Breaking
 - `Kx::agree(&self, ...)` → `Kx::agree(self, ...)` — consumes the
@@ -358,8 +350,7 @@ them). See
 First implementation drop — wires the bottom half of the trait
 surface (three AEAD suites, three SHA-2 hashes, HMAC, HKDF) over
 `*ring*`. The trait API shape itself is **unchanged** from v0.1; only
-the bodies land. See
-[../../REFACTOR-v3-v0.2-aead-hash-hmac-hkdf.md](../../REFACTOR-v3-v0.2-aead-hash-hmac-hkdf.md).
+the bodies land.
 
 ### Added
 - `Hash` impls — `Sha256` / `Sha384` / `Sha512` over
@@ -410,10 +401,7 @@ the bodies land. See
 ## [0.1.0] - 2026-06-07
 
 L3 bootstrap — `grpcx-crypto` crate skeleton, API trait design,
-design docs synced. The four-doc bootstrap pattern that L1 + L2
-followed (`ROADMAP § Lx` + `DEPS_AUDIT § Lx` + `docs/vN-scope.md` +
-`REFACTOR-vN-v0.1-bootstrap.md`). See
-[../../REFACTOR-v3-v0.1-bootstrap.md](../../REFACTOR-v3-v0.1-bootstrap.md).
+design docs synced, following the same bootstrap pattern as L1 + L2.
 
 ### Added
 - `src/lib.rs` API skeleton — trait surface (`Aead`, `Kx`, `Sig`,

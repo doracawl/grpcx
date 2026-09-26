@@ -17,13 +17,11 @@ bench across 3 OSes; the io_uring lane is **1.29× faster than `mio`
 epoll** at N ∈ {8, 64, 256}. Cross-OS numbers in
 [../../PERFORMANCE.md](../../PERFORMANCE.md). Per-path budgets in
 [BUDGETS.md](./BUDGETS.md). Windows IOCP removed from v1 scope — no
-validation hardware (see
-[../../REFACTOR-v1-v0.6-windows-iocp.md](../../REFACTOR-v1-v0.6-windows-iocp.md)).
+validation hardware.
 
 **v1.1** adds [`Waker`] — a cross-thread reactor wakeup (`mio::Waker`
 parity): `eventfd` on Linux, `kqueue` `EVFILT_USER` on the BSDs. Lets a
-runtime unpark a blocked `poll` from another thread. See
-[../../REFACTOR-v1.1-waker.md](../../REFACTOR-v1.1-waker.md).
+runtime unpark a blocked `poll` from another thread.
 
 [`Waker`]: https://docs.rs/grpcx-io/latest/grpcx_io/struct.Waker.html
 
@@ -108,16 +106,6 @@ The crate is part of the bigger
 2. [DEPS_AUDIT.md](../../DEPS_AUDIT.md) — why every layer must be
    rewritten + the L3 crypto wrapper exception
 3. [ROADMAP.md](../../ROADMAP.md) — L1 → L10 with per-layer triggers
-
-Per-checkpoint design notes:
-[REFACTOR-v1-v0.1-bootstrap.md](../../REFACTOR-v1-v0.1-bootstrap.md),
-[v0.2 (epoll)](../../REFACTOR-v1-v0.2-epoll.md),
-[v0.3 (bench harness)](../../REFACTOR-v1-v0.3-bench-harness.md),
-[v0.4 (io_uring)](../../REFACTOR-v1-v0.4-io_uring.md),
-[v0.5 (Darwin kqueue)](../../REFACTOR-v1-v0.5-kqueue.md),
-[v0.6 (Windows IOCP — parked)](../../REFACTOR-v1-v0.6-windows-iocp.md),
-[v0.7 (FreeBSD kqueue)](../../REFACTOR-v1-v0.7-freebsd-kqueue.md),
-[v0.8 (bench publish)](../../REFACTOR-v1-v0.8-bench-publish.md).
 
 ## License
 

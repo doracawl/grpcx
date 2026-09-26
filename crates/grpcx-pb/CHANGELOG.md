@@ -178,8 +178,7 @@ needing `cargo update`.
 pass: codegen extended to emit `ProtoCodec` impls + enum
 `proto_value` / `from_proto_value` mapping helpers; sizes.rs
 + examples/min_pb.rs + BUDGETS.md filled with measured
-numbers. See [../../REFACTOR-v8-v0.7-close-out.md](../../REFACTOR-v8-v0.7-close-out.md)
-and [../../REFACTOR-v8.0-release.md](../../REFACTOR-v8.0-release.md).
+numbers.
 
 ### Added
 - **`ProtoCodec` impl codegen** — `src/codegen.rs`:
@@ -272,7 +271,7 @@ implement to round-trip through `to_proto_bytes` /
 written impl on a `Hello { name: string, age: int32 }`
 fixture; byte pattern locked against the protoc reference.
 Codegen-emitted `ProtoCodec` impls + `compare_prost` harness
-defer to v0.7. See [../../REFACTOR-v8-v0.6-wire-shim.md](../../REFACTOR-v8-v0.6-wire-shim.md).
+defer to v0.7.
 
 ### Added — `src/wire.rs` (~500 LoC incl. 21 unit tests)
 - `WireType` enum — Varint (0) / Fixed64 (1) /
@@ -364,8 +363,7 @@ self-contained chunk of Rust source for a resolved schema:
 each `.proto` message becomes a `#[derive(::grpcx_idl_derive::GrpcxIdl)]`
 struct; each `.proto` enum becomes a derived Rust enum;
 package paths mount as nested `pub mod`s; nested message
-types live inside snake_case'd modules. See
-[../../REFACTOR-v8-v0.5-codegen.md](../../REFACTOR-v8-v0.5-codegen.md).
+types live inside snake_case'd modules.
 
 ### Added
 - `src/codegen.rs` (~370 LoC):
@@ -452,8 +450,7 @@ types live inside snake_case'd modules. See
 walked, resolved, and range-checked; `import()` now returns
 a fully-typed `Schema` where every named type reference is
 classified (`FieldType::Message` vs `FieldType::Enum`) and
-rewritten to its fully-qualified name. See
-[../../REFACTOR-v8-v0.4-semantic.md](../../REFACTOR-v8-v0.4-semantic.md).
+rewritten to its fully-qualified name.
 
 ### Added
 - `src/semantic.rs` (crate-private, ~225 LoC):
@@ -520,7 +517,7 @@ rewritten to its fully-qualified name. See
 - `cargo doc --workspace --no-deps`: zero-warning.
 - `cargo fmt --check --all`: clean.
 
-### Out of scope (v0.5+ / v1.x; documented in v0.4 REFACTOR)
+### Out of scope (v0.5+ / v1.x)
 - Enum first-value-zero rule (needs option parsing to know
   closed vs open).
 - `option allow_alias = true;` for duplicate enum value
@@ -536,7 +533,7 @@ v0.2 lexer's token stream is now lowered into the public
 ADTs already declared in `lib.rs`; `import()` end-to-end
 returns an owned `Schema` for valid editions 2023+ source.
 Reference resolution + field-number range checks land at
-v0.4. See [../../REFACTOR-v8-v0.3-parser.md](../../REFACTOR-v8-v0.3-parser.md).
+v0.4.
 
 ### Added
 - `src/parser.rs` (crate-private, 522 LoC):
@@ -634,7 +631,7 @@ v0.4. See [../../REFACTOR-v8-v0.3-parser.md](../../REFACTOR-v8-v0.3-parser.md).
 - `cargo doc --workspace --no-deps`: zero-warning.
 - `cargo fmt --check --all`: clean.
 
-### Out-of-scope (v0.4 owns; documented in GRAMMAR.md and the v0.3 REFACTOR)
+### Out-of-scope (v0.4 owns; documented in GRAMMAR.md)
 - Reference resolution — turning `FieldType::Message("Foo")`
   into either `Message("Foo")` or `Enum("Foo")` based on the
   symbol table.
@@ -650,7 +647,7 @@ v0.4. See [../../REFACTOR-v8-v0.3-parser.md](../../REFACTOR-v8-v0.3-parser.md).
 drives lex end-to-end and returns
 `ImportError::UnsupportedFeature("parser lands v0.3")` on a
 clean lex, while proto2/proto3 source is rejected at the
-syntax-line gate. See [../../REFACTOR-v8-v0.2-lexer.md](../../REFACTOR-v8-v0.2-lexer.md).
+syntax-line gate.
 
 ### Added
 - `src/lexer.rs` (crate-private):
@@ -736,7 +733,7 @@ syntax-line gate. See [../../REFACTOR-v8-v0.2-lexer.md](../../REFACTOR-v8-v0.2-l
 **API skeleton + design docs.** First L8 checkpoint. The public
 surface is frozen and each item carries a doc comment, but
 bodies are `unimplemented!()`. Implementation lands across
-v0.2-v0.7; see [../../REFACTOR-v8-v0.1-bootstrap.md](../../REFACTOR-v8-v0.1-bootstrap.md).
+v0.2-v0.7.
 
 ### Added
 - `import(source: &str) -> Result<Schema, ImportError>` — the

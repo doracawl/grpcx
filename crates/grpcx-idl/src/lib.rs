@@ -10,7 +10,7 @@
 //! `unimplemented!()` bodies; each v0.x checkpoint replaces a
 //! slice with real code.
 //!
-//! Design intent (per `../../REFACTOR-v7-v0.1-bootstrap.md`):
+//! Design intent:
 //!
 //! 1. Zero-copy on the hot path — `from_bytes::<T>(&[u8])`
 //!    returns `&Archived<T>` with no allocation.

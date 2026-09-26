@@ -190,7 +190,7 @@ across Darwin / iOS / FreeBSD; differences are platform-specific
 
 The L1 reactor is designed so the **steady-state hot path allocates
 zero bytes**. `Poll::poll` after the first call reuses `Events::raw`
-in place (v0.8 fix — see `REFACTOR-v1-v0.8-bench-publish.md`).
+in place (v0.8 fix).
 `Registry::register/reregister/deregister` allocate nothing per call.
 
 | Bench scenario | Allocations | Notes |

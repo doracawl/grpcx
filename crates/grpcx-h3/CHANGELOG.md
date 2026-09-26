@@ -136,7 +136,7 @@ first).
 a thin wrapper around `grpcx-quic` 1.2.0's DATAGRAM-frame API
 that encodes the `[quarter_stream_id varint][payload]` shape
 RFC 9297 specifies. Enables L6 `grpcx-wt` 0.5.0's WT-session
-datagram dispatch. See [../../REFACTOR-v6-v0.5-datagrams.md](../../REFACTOR-v6-v0.5-datagrams.md).
+datagram dispatch.
 
 ### Added
 - `Connection::send_h3_datagram(stream, payload) -> Result<(),
@@ -176,7 +176,7 @@ Additive minor — opt-in API that lets a higher layer (L6
 peer bidis out of L5's H/3 request path, and open its own
 locally-initiated raw uni / bi streams without H/3 framing.
 Same dependency pattern that L4 1.0 → 1.1.0 followed during L5
-v0.5. See [../../REFACTOR-v6-v0.4-session-state-machine.md](../../REFACTOR-v6-v0.4-session-state-machine.md).
+v0.5.
 
 ### Added
 - `Connection::accept_unknown_uni_stream() -> Option<(StreamId,
@@ -242,8 +242,6 @@ dynamic-table wiring lands on top of v0.6's primitives,
 §4.5 patterns including Post-Base; fuzz harness up; MEM +
 BINSIZE numbers filled in; coverage gate cleared; loopback GET
 round-trip + the new dynamic-table integration test both green.
-See [../../REFACTOR-v5-v0.7-close-out.md](../../REFACTOR-v5-v0.7-close-out.md)
-and [../../REFACTOR-v5.0-release.md](../../REFACTOR-v5.0-release.md).
 
 ### Added
 - `decode_field_section_with_table(buf, &DynamicTable) ->
@@ -406,8 +404,7 @@ dynamic table defers to v0.7 alongside stabilisation.
 The L5 heartbeat — first checkpoint where an HTTP/3 request +
 response actually flows end-to-end across QUIC + QPACK +
 H/3 framing. Requires `grpcx-quic` 1.1.0 (uni-stream open +
-peer-stream enumeration). See
-[../../REFACTOR-v5-v0.5-connection.md](../../REFACTOR-v5-v0.5-connection.md).
+peer-stream enumeration).
 
 ### Added
 - `src/connection.rs` — `Connection` state machine that wraps
@@ -487,8 +484,7 @@ Fourth L5 checkpoint. Adds the varint discriminator that
 prefixes every uni-stream's body, plus the classifier +
 critical/unique-per-direction helpers the v0.5 Connection state
 machine will gate on. Bidirectional request streams have no type
-byte (they unconditionally carry HEADERS first). See
-[../../REFACTOR-v5-v0.4-stream-types.md](../../REFACTOR-v5-v0.4-stream-types.md).
+byte (they unconditionally carry HEADERS first).
 
 ### Added
 - `src/stream.rs` — `StreamType` enum (`Control` / `Push` /
@@ -519,8 +515,7 @@ byte (they unconditionally carry HEADERS first). See
 checkpoint. With v0.2's frame codec and this drop in place, a
 HEADERS / PUSH_PROMISE frame can carry real headers (provided
 both sides only use static-table entries + literals, no dynamic
-table yet — that's v0.6). See
-[../../REFACTOR-v5-v0.3-qpack-static.md](../../REFACTOR-v5-v0.3-qpack-static.md).
+table yet — that's v0.6).
 
 ### Added
 - `src/qpack.rs` — single-file QPACK module:
@@ -572,8 +567,7 @@ table yet — that's v0.6). See
 **HTTP/3 frame codec — every RFC 9114 §7.2 wire frame encode +
 decode round-trip.** Second L5 checkpoint. No connection state
 yet (v0.5); no QPACK (v0.3+); frames are owned-`Vec<u8>` for
-clarity (borrow-only `FrameRef<'a>` defers to v1.x). See
-[../../REFACTOR-v5-v0.2-frame-codec.md](../../REFACTOR-v5-v0.2-frame-codec.md).
+clarity (borrow-only `FrameRef<'a>` defers to v1.x).
 
 ### Added
 - `src/varint.rs` (`pub(crate)`) — RFC 9000 §16 varint encode +
@@ -623,7 +617,7 @@ clarity (borrow-only `FrameRef<'a>` defers to v1.x). See
 **API skeleton + design docs.** First L5 checkpoint. The public
 surface is frozen and each item carries a doc comment, but
 bodies are `unimplemented!()`. Implementation lands across
-v0.2-v0.7; see [../../REFACTOR-v5-v0.1-bootstrap.md](../../REFACTOR-v5-v0.1-bootstrap.md).
+v0.2-v0.7.
 
 ### Added
 - `Connection` — H/3 session wrapping `grpcx_quic::QuicConnection`.

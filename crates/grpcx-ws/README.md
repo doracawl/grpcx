@@ -20,8 +20,7 @@ surface is frozen with `unimplemented!()` bodies — `Frame`,
 `parse_server_handshake_response`,
 `parse_client_handshake_request`,
 `build_server_handshake_response`). Implementation lands
-across v0.2-v0.7; see
-[`../../REFACTOR-v9-v0.1-bootstrap.md`](../../REFACTOR-v9-v0.1-bootstrap.md).
+across v0.2-v0.7.
 
 ## Scope (v9 final form, see [`docs/v9-scope.md`](../../docs/v9-scope.md))
 

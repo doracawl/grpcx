@@ -1,9 +1,6 @@
 // RFC 6455 § 9.1 `Sec-WebSocket-Extensions` parser +
 // formatter + RFC 7692 `permessage-deflate` recognition.
 // Negotiation surface only — real compression is v1.x.
-//
-// See `../../REFACTOR-v9-v0.6-extensions.md` for design
-// notes + the grammar excerpt.
 
 use crate::WsError;
 use alloc::string::{String, ToString};

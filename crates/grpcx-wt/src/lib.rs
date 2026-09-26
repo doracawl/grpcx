@@ -8,8 +8,7 @@
 //! `unimplemented!()` bodies; each v0.x checkpoint replaces a
 //! slice with real code.
 //!
-//! Design intent (per
-//! `../../REFACTOR-v6-v0.1-bootstrap.md`):
+//! Design intent:
 //!
 //! 1. WT-over-H/3 only; no H/2 fallback.
 //! 2. One H/3 connection hosts N sessions; session id = the

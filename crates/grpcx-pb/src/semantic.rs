@@ -17,7 +17,7 @@
 // dynamic context; v1.x can expand the variant if the error
 // UX needs upgrading.
 //
-// Out of scope at v0.4 (see `../../REFACTOR-v8-v0.4-semantic.md`):
+// Out of scope at v0.4:
 // enum-first-value-zero / `allow_alias` / cross-file imports
 // / map key scalar restriction / reserved field-NAME
 // enforcement.
