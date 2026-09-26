@@ -47,8 +47,7 @@
 //! release. The full perf-first internal-RPC stack
 //! (`transport-shmem` ~1 µs / `transport-uds` ~10 µs /
 //! `transport-tcp-mux` + io_uring ~15 µs / TS clients
-//! day-1) is the v1 plan in
-//! `_dev/RFC-internal-rpc-arch.md`. The same `.proto`
+//! day-1) is the v1 plan. The same `.proto`
 //! and the same generated `*Client` / `*Handler` stubs
 //! will carry over — only `ConnectedChannel::connect_*`
 //! and `Server::listen_*` change.

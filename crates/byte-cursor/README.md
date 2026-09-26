@@ -30,11 +30,8 @@ or in your application code.
 
 Two `grpcx-*` parsers (the `.proto` lexer and the HTTP/1
 extension-header parser) each hand-rolled the same small
-byte-cursor abstraction. Per the
-[stone / steel / cement methodology][methodology], "code
-written ≥ 2 times" is the standard trigger for extraction.
-
-[methodology]: ../../../grpcx/ARCHITECTURE.md
+byte-cursor abstraction. "Code written ≥ 2 times" is the
+standard trigger for extraction.
 
 The lifted cursor unifies their shape:
 

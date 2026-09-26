@@ -15,12 +15,11 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 internal `Cursor` + the internal `is_token_char` lift out
 to in-house `stones` workspace crates**. Zero behavioural
 change; full test suite (121 unit + KAT tests) stays
-green. See `../../../stones/` and the `In-house stones`
-section of `../../DEPS_AUDIT.md`.
+green.
 
 ### Added
 - `[dependencies]` block now lists four cross-workspace
-  path deps to `../../../stones/crates/*`, each pinned to
+  path deps to the in-house stone crates, each pinned to
   the stone's published version:
   - `base64-rfc4648 = "0.1.0"`
   - `byte-cursor = "0.1.1"`
@@ -98,8 +97,7 @@ filled with measured numbers.
 - Fuzz harness (`__fuzz_helpers.rs` + `fuzz/` subcrate +
   smoke run).
 - `compare_tungstenite` head-to-head harness +
-  `tungstenite` workspace dev-dep + `DEPS_AUDIT.md`
-  entry.
+  `tungstenite` workspace dev-dep.
 - `cargo llvm-cov` coverage measurement (≥ 95 %).
 - Autobahn TestSuite integration.
 - `permessage-deflate` real compression (negotiation

@@ -95,7 +95,6 @@ thread (`grpcx-rt` v0.4 channels / v0.5 multi-thread).
 
 ### Note
 - 0-dep intact: `eventfd` / `EVFILT_USER` are syscalls, no new crate.
-  `DEPS_AUDIT.md` unchanged.
 
 ## [1.0.0] - 2026-05-29
 
@@ -113,7 +112,7 @@ stable release. Code, tests, benches, docs unchanged from `[0.10.0]`
 - **Cross-platform**: Linux (epoll + io_uring), Darwin macOS / iOS
   (kqueue), FreeBSD (kqueue). Windows IOCP is post-v1.
 - **Zero deps** for runtime code (`[dependencies]` empty). Dev-dep
-  exceptions tracked in `DEPS_AUDIT.md` (`criterion` + `mio` for
+  exceptions: (`criterion` + `mio` for
   benches; `libfuzzer-sys` for the workspace-excluded `fuzz/`
   subcrate).
 - **Performance**: parity-or-better with `mio` on every measured
@@ -205,7 +204,7 @@ fix in `ring.rs`. The five charter decisions:
 1. **L3 crypto** lands as a `rustls` + `*ring*` wrapper initially —
    self-implementation deferred until an external cryptographer
    review window opens. Listed as an explicit, time-bounded 0-dep
-   exception in `DEPS_AUDIT.md`.
+   exception.
 2. **L7 ↔ L8 swap** — our own IDL (zero-copy wire) becomes L7,
    `.proto` importer becomes L8. Implementation order now matches
    the layer number.
@@ -219,17 +218,14 @@ fix in `ring.rs`. The five charter decisions:
    design tradeoff resolves in that order.
 
 ### Added
-- `ARCHITECTURE.md` "Priorities (project-wide)" section codifying
-  the perf > stability > mem > binsize order plus concrete
-  derivation rules.
+- Project-wide priorities codified: perf > stability > mem > binsize,
+  plus concrete derivation rules.
 - `crates/grpcx-io/BUDGETS.md` **MEM tier** section (methodology +
   static-sizes table + per-instance heap-footprint table; numbers
   TBD in v0.10 via `dhat`).
 - `crates/grpcx-io/BUDGETS.md` **BINSIZE tier** section (methodology
   via `cargo bloat --release` against `examples/min_poll.rs`;
   numbers TBD in v0.10).
-- `PERFORMANCE.md` **Reproducibility** section with exact 3-platform
-  bench commands + hardware/OS snapshot table.
 - `.github/workflows/test.yml` matrix-style gating: native (Linux +
   macOS) + cross (aarch64-linux + freebsd) + iOS cross-compile.
 - `.github/workflows/bench.yml` scaffold (workflow_dispatch printing
@@ -237,17 +233,15 @@ fix in `ring.rs`. The five charter decisions:
   setup).
 
 ### Changed
-- `ROADMAP.md`: L3 entry split into interim (rustls wrapper) +
+- L3 split into interim (rustls wrapper) +
   final (self-impl) forms with documented retire-when condition;
   L7 ↔ L8 swap; L10 negotiation strategy section added; "Lab-
   internal scope" section codifies which trigger items are gating
   (lab-internal) vs deferred (external).
-- `ARCHITECTURE.md`: "Layer-promotion trigger" split into lab-
-  internal (gating) + external (deferred) tables.
-- `DEPS_AUDIT.md`: new "L3 crypto interim wrapper" exception
-  section + "Contrast with mailrs" Crypto row updated.
-- `docs/v1-scope.md`: v1 trigger reduced to lab-internal items;
-  v0.x partition table updated (v0.8 ✅, v0.9 ✅, v0.10 next).
+- Layer-promotion trigger split into lab-internal (gating) +
+  external (deferred) items; v1 trigger reduced to lab-internal
+  items.
+- New "L3 crypto interim wrapper" 0-dep exception.
 - `README.md` (workspace) + `crates/grpcx-io/README.md` rewritten
   to reflect v0.8 state and the five charter decisions.
 
@@ -258,7 +252,7 @@ fix in `ring.rs`. The five charter decisions:
 
 ## [0.8.0] - 2026-05-28
 
-Bench suite publish + first cross-OS `PERFORMANCE.md` consolidation.
+Bench suite publish + first cross-OS consolidation.
 Lands two `grpcx-io` optimizations that the new benches surfaced.
 No backend additions; cross-platform conformance + perf-gate
 remain green on Linux / Darwin / FreeBSD.
@@ -269,9 +263,6 @@ remain green on Linux / Darwin / FreeBSD.
   `events_with_capacity_64`. The poll-drain bench measures the
   full fan-in round-trip (N writes + 1 poll + N translates +
   N reads) — the workload the L1 reactor is intended for.
-- `PERFORMANCE.md` gets a cross-OS summary table at the top
-  consolidating Linux / Darwin / FreeBSD numbers per operation
-  against the corresponding `mio` lane.
 - `BUDGETS.md` HOT-tier observed columns filled across 3 OSes
   (24 rows); 5 of 7 WARM rows filled (`Poll::new`,
   `Events::with_capacity(64)` × 3 OSes each). `Ring::new(8)` and
@@ -314,8 +305,7 @@ i7-10700K). No cross-platform regression: Linux 9/9 conformance +
 3/3 perf_gate, Darwin 10/10 conformance, FreeBSD 10/10 conformance
 + 2/2 perf_gate. v0.6 (Windows IOCP) was removed from v1 scope
 earlier the same day; v0.7 is the direct successor to v0.5 in the
-active checkpoint chain. See `PERFORMANCE.md` for head-to-head
-numbers against `mio` on the FreeBSD kqueue lane.
+active checkpoint chain.
 
 ### Added
 - FreeBSD inline-asm syscall layer (`sys::freebsd::raw`):
@@ -384,8 +374,7 @@ numbers against `mio` on the FreeBSD kqueue lane.
 
 Darwin (macOS / iOS) `kqueue` backend joins `epoll` + `io_uring` as
 the third L1 backend. Validated on Apple Silicon (Darwin 25.5.0); no
-regression on lx64 Linux. See `PERFORMANCE.md` for head-to-head
-numbers against `mio` on the kqueue lane.
+regression on lx64 Linux.
 
 ### Added
 - Darwin inline-asm syscall layer (`sys::darwin::raw`):
@@ -439,8 +428,7 @@ numbers against `mio` on the kqueue lane.
 
 Validated on lx64 (Intel i7-10700K @ 3.80 GHz, Debian 13 kernel
 6.12.74). `Ring` median 91.88 µs vs `Poll` (epoll via mio) 116.21 µs
-at N = 256 — uring 1.26× faster; v0.4 trigger gate green. See
-`PERFORMANCE.md` for the full table.
+at N = 256 — uring 1.26× faster; v0.4 trigger gate green.
 
 ### Added
 - Linux `io_uring` backend exposed as a **sibling** to `Poll`, not a

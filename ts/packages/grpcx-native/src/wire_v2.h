@@ -1,6 +1,5 @@
 // Wire format v2 codec — C++ mirror of the Rust
-// `wire_v2` module. Normative reference:
-// ../../../../../_dev/SPEC-wire-v2.md.
+// `wire_v2` module.
 
 #pragma once
 
@@ -15,7 +14,7 @@ namespace wire_v2 {
 constexpr std::size_t kHeaderLen = 16;
 constexpr std::uint16_t kNameLenMax = 1024;
 
-// Frame type byte values (SPEC §4).
+// Frame type byte values.
 enum class FrameType : std::uint8_t {
   Begin = 0x01,
   Data = 0x02,
@@ -25,7 +24,7 @@ enum class FrameType : std::uint8_t {
   Pong = 0x06,
 };
 
-// Flag bits (SPEC §2.2).
+// Flag bits.
 namespace flags {
 constexpr std::uint8_t kEndStream = 0x01;
 constexpr std::uint8_t kHasMetadata = 0x02;
@@ -51,7 +50,7 @@ enum class WireError {
 // Decode a 16-byte header. `buf` must point to at least
 // kHeaderLen bytes; returns Ok on success and fills
 // `out`. The `reserved` field is silently ignored per
-// SPEC §2.1 forward-compatibility.
+// for forward compatibility.
 WireError DecodeHeader(const std::uint8_t* buf, std::size_t buf_len,
                        Header* out);
 

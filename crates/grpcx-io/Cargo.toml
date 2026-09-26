@@ -16,11 +16,10 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
-# No deps. Zero-dep by founding rule. See ../../DEPS_AUDIT.md.
+# No deps. Zero-dep by founding rule.
 
 [dev-dependencies]
-# bench harness; runtime code does not depend on this. See
-# ../../DEPS_AUDIT.md.
+# bench harness; runtime code does not depend on this.
 criterion = { workspace = true }
 # bench comparator; only used in `benches/compare_*.rs`.
 mio = { workspace = true }

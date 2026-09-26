@@ -82,7 +82,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let sock_path = PathBuf::from(args.next().expect("usage: uds_test_server <path>"));
     // Probe-then-unlink so re-runs don't trip on a stale
-    // socket file (matches the RFC § 4.3 reclaim recipe).
+    // socket file (the stale-socket reclaim recipe).
     if sock_path.exists()
         && let Ok(meta) = sock_path.symlink_metadata()
     {

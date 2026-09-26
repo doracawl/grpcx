@@ -3,7 +3,7 @@
 //!
 //! One connection carries many concurrent RPCs through
 //! distinct `stream_id`s; client-allocated ids are odd
-//! and strictly increasing per SPEC § 3.
+//! and strictly increasing
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -23,7 +23,7 @@ use crate::{Metadata, Method, RpcChannel, RpcError, Status, StatusCode};
 use super::linux_iouring_client::ClientRing;
 
 /// Kernel send / receive buffer size set on every TCP
-/// socket the transport creates. Matches the RFC § 5
+/// socket the transport creates. Matches the
 /// ceiling constraint (16 MiB) — large enough that a
 /// 16 MiB v2 frame drains in one writev call.
 const SOCKET_BUF_BYTES: i32 = 16 * 1024 * 1024;
@@ -37,13 +37,13 @@ const INITIAL_RECV_BUF: usize = 64 * 1024;
 /// server.
 const MAX_RESPONSE_FRAMES: usize = 65_536;
 
-/// Pseudo-header for the gRPC service name (SPEC § 4.1).
+/// Pseudo-header for the gRPC service name.
 const PSEUDO_SERVICE: &[u8] = b":service";
 /// Pseudo-header for the gRPC method name.
 const PSEUDO_METHOD: &[u8] = b":method";
-/// Pseudo-header for the RPC kind (SPEC § 4.1).
+/// Pseudo-header for the RPC kind.
 const PSEUDO_KIND: &[u8] = b":kind";
-/// Pseudo-header for application status code (SPEC § 4.3).
+/// Pseudo-header for application status code.
 const PSEUDO_STATUS: &[u8] = b":status";
 /// Pseudo-header for application status message.
 const PSEUDO_STATUS_MSG: &[u8] = b":status-msg";
@@ -100,7 +100,7 @@ impl TcpMuxV2Connection {
     /// HTTP, no handshake). `authority` is the logical
     /// `:authority`-equivalent for this connection; it
     /// rides along on every outgoing BEGIN frame but is
-    /// not derived from `addr` (RFC § 5 / SPEC § 4.1).
+    /// not derived from `addr`.
     pub fn connect(addr: &str, authority: &str) -> Result<Self, RpcError> {
         let stream = TcpStream::connect(addr)
             .map_err(|_| RpcError::Transport("tcp-mux-v2: connect failed"))?;
@@ -111,7 +111,7 @@ impl TcpMuxV2Connection {
             stream,
             authority: String::from(authority),
             // Client-allocated stream ids are odd and
-            // strictly increasing (SPEC § 3.1).
+            // strictly increasing.
             next_stream_id: 1,
             recv_buf: Vec::with_capacity(INITIAL_RECV_BUF),
             #[cfg(all(target_os = "linux", feature = "transport-tcp-mux-iouring"))]
@@ -287,7 +287,7 @@ impl TcpMuxV2Connection {
                     }
                 }
                 FrameType::Pong => {
-                    // Stray PONG — ignore per SPEC § 4.5.
+                    // Stray PONG — ignore
                 }
                 FrameType::Begin => {
                     return Err(RpcError::Transport(
@@ -531,7 +531,7 @@ impl TcpMuxV2Connection {
                     write_frame(&mut self.stream, &pong, &[&payload])?;
                 }
                 FrameType::Pong => {
-                    // Stray PONG — ignore per SPEC § 4.5.
+                    // Stray PONG — ignore
                 }
                 FrameType::Begin => {
                     return Err(RpcError::Transport(
@@ -666,7 +666,7 @@ fn entries_to_metadata(entries: &[MetadataEntry<'_>]) -> Metadata {
 
 /// Extract `:status` / `:status-msg` from trailing
 /// metadata, converting a non-OK status into
-/// `RpcError::Status` per the RFC convention.
+/// `RpcError::Status` per the transport convention.
 fn extract_status_then_finish(
     bodies: Vec<Vec<u8>>,
     mut trailing: Metadata,

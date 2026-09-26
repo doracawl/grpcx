@@ -1,0 +1,18 @@
+# Vector 9.3 — RESET with Cancelled (status_code = 1)
+# and message "client gone".
+# Payload layout (no metadata block — per § 4.4):
+#   status_code u32 LE = 4 B
+#   msg_len u32 LE     = 4 B
+#   "client gone" UTF8 = 11 B
+# Total payload         = 19 B; total wire = 16 + 19 = 35 B.
+
+05 00 00 00                     # stream_id = 5
+04                              # frame_type = RESET
+01                              # flags = END_STREAM
+00 00                           # metadata_count = 0
+13 00 00 00                     # payload_len = 19
+00 00 00 00                     # reserved
+
+01 00 00 00                     # status_code = 1 (Cancelled)
+0b 00 00 00                     # msg_len = 11
+63 6c 69 65 6e 74 20 67 6f 6e 65  # "client gone"

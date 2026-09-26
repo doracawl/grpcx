@@ -1,6 +1,5 @@
 /**
- * `@grpcx/transport-tcp-mux` — raw-TCP wire-v2 client
- * (T4.3 of `_dev/IMPLEMENTATION-PLAN.md`).
+ * `@grpcx/transport-tcp-mux` — raw-TCP wire-v2 client.
  *
  * Mirrors `@grpcx/transport-uds` one-for-one: the wire
  * codec runs in C++ via `@grpcx/native`; the socket is

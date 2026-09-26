@@ -3,7 +3,7 @@ name = "grpcx-quic"
 # Literal, NOT `version.workspace = true`. L4 runs its own v0.x → v1.0
 # cadence; the workspace package version (1.0.0) tracks L1's released
 # surface. grpcx-quic joins the project-wide `v4.x` label only when
-# L4 closes. See ../../docs/v4-scope.md.
+# L4 closes.
 version = "1.9.1"
 edition = "2024"
 description = "QUIC v1 transport (RFC 9000 + 9001 + 9002) on the grpcx stack. A quinn replacement. No libc, no mio, no tokio, no quinn."
@@ -20,7 +20,7 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
-# Lower-layer grpcx-* only (dep direction rule, ARCHITECTURE.md).
+# Lower-layer grpcx-* only (dep direction rule).
 # grpcx-io is L1; grpcx-rt is L2; grpcx-crypto is L3; grpcx-quic is L4.
 grpcx-io = { path = "../grpcx-io" }
 grpcx-rt = { path = "../grpcx-rt" }

@@ -1,0 +1,13 @@
+# Vector 9.4 — PING on stream 0 with payload
+# `42 13 37 00`. PONG echoes the same payload with
+# frame_type = 0x06.
+# Total wire: 16 + 4 = 20 bytes.
+
+00 00 00 00                     # stream_id = 0
+05                              # frame_type = PING
+00                              # flags = (none)
+00 00                           # metadata_count = 0
+04 00 00 00                     # payload_len = 4
+00 00 00 00                     # reserved
+
+42 13 37 00                     # payload

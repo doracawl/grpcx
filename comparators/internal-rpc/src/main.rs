@@ -1,7 +1,6 @@
 //! T5.4 — bench harness for the internal-RPC v1 stack.
 //!
-//! Drives every gate listed in `_dev/RFC-internal-rpc-arch.md` § 8,
-//! emits a JSON result file under `results/`. See `README.md` for
+//! Drives every internal-RPC v1 gate and emits a JSON result file under `results/`. See `README.md` for
 //! the CLI surface + reference-hardware contract.
 
 use std::env;
@@ -419,7 +418,7 @@ fn gate_shmem_rtt(args: &Args, busy_poll: bool) -> Stats {
     }
 
     let mut conn = connect_with_retry(|| ShmemConnection::connect(&sock, "bench"));
-    // RFC § 8 splits "busy-poll on" vs "park fallback only".
+    // The gates split "busy-poll on" vs "park fallback only".
     // Busy-poll on = a generous spin threshold so the reader
     // never reaches the wake-fd park; park fallback = Duration::ZERO
     // (the default — no spin, every wait hits the futex).

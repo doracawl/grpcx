@@ -3,7 +3,7 @@
 `proto!` — compile `.proto` (editions 2023 or proto3) into
 typed Rust at compile time, entirely in-process via
 `grpcx-pb`. The repair for tonic-build's most-reported
-pain (docs/dx-scope.md § P1):
+pain:
 
 - no system `protoc`, no `PROTOC` env, no version drift
 - no `build.rs`, no `OUT_DIR` indirection

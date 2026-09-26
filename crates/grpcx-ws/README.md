@@ -22,7 +22,7 @@ surface is frozen with `unimplemented!()` bodies — `Frame`,
 `build_server_handshake_response`). Implementation lands
 across v0.2-v0.7.
 
-## Scope (v9 final form, see [`docs/v9-scope.md`](../../docs/v9-scope.md))
+## Scope (v9 final form)
 
 - **Frame codec** — RFC 6455 § 5.2 byte layout: header +
   opcode + masking + 7/16/64-bit length encoding.

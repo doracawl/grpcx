@@ -1,6 +1,5 @@
 //! io_uring completion-based runtime backing
-//! `transport-tcp-mux v2`'s Linux fast path (T4.2 of
-//! `_dev/IMPLEMENTATION-PLAN.md`).
+//! `transport-tcp-mux v2`'s Linux fast path.
 //!
 //! Sits sibling to the v1.0 readiness-based reactor
 //! (`grpcx_io::Poll`); the two backends ship side-by-side

@@ -14,8 +14,7 @@ readiness primitive layer.
 Linux `epoll` + `io_uring`, Darwin `kqueue`, FreeBSD `kqueue` all live
 and semver-stable. At parity-or-better with `mio` on every measured
 bench across 3 OSes; the io_uring lane is **1.29× faster than `mio`
-epoll** at N ∈ {8, 64, 256}. Cross-OS numbers in
-[../../PERFORMANCE.md](../../PERFORMANCE.md). Per-path budgets in
+epoll** at N ∈ {8, 64, 256}. Per-path budgets in
 [BUDGETS.md](./BUDGETS.md). Windows IOCP removed from v1 scope — no
 validation hardware.
 
@@ -93,19 +92,7 @@ of ops and harvest completions". Mixing both in one program is fine.
 | `poll_drain` N=256 | 114.4 µs | 229.9 µs | 77.5 µs | parity |
 | `Ring` (io_uring) N=256 | 88.9 µs | — | — | **1.29× faster than mio epoll** |
 
-Full table + reproducibility commands in
-[../../PERFORMANCE.md](../../PERFORMANCE.md).
-
-## Design philosophy
-
-The crate is part of the bigger
-[grpcx](../../README.md) project. Read in order:
-
-1. [ARCHITECTURE.md](../../ARCHITECTURE.md) — stones / cement / layer
-   discipline / priority axes
-2. [DEPS_AUDIT.md](../../DEPS_AUDIT.md) — why every layer must be
-   rewritten + the L3 crypto wrapper exception
-3. [ROADMAP.md](../../ROADMAP.md) — L1 → L10 with per-layer triggers
+Part of the larger [grpcx](../../README.md) project.
 
 ## License
 

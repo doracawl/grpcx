@@ -21,12 +21,11 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
-# Lower-layer grpcx-* only (dep direction rule, ARCHITECTURE.md).
+# Lower-layer grpcx-* only (dep direction rule).
 # grpcx-io is L1; grpcx-rt is L2; grpcx-crypto is L3.
 grpcx-io = { path = "../grpcx-io" }
 grpcx-rt = { path = "../grpcx-rt" }
-# Documented external exception — see DEPS_AUDIT.md § L3 crypto
-# interim wrapper. The only non-grpcx-* runtime dep in the workspace.
+# Documented external exception — the L3 crypto interim wrapper. The only non-grpcx-* runtime dep in the workspace.
 # Retire-when: external cryptographer review window opens AND
 # self-impl passes BoGo + NIST CAVP. The `ring` feature pulls in
 # *ring* as the crypto provider; `std` is required by rustls.

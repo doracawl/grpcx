@@ -18,10 +18,6 @@
 //! `UnixStream`), the absence of kernel-attested
 //! [`crate::PeerCred`], and the address shape
 //! (`"host:port"` strings in place of filesystem paths).
-//!
-//! See `_dev/RFC-internal-rpc-arch.md` § 5 for the
-//! design rationale and `_dev/SPEC-wire-v2.md` for the
-//! normative wire grammar.
 
 pub(crate) mod connection;
 #[cfg(all(target_os = "linux", feature = "transport-tcp-mux-iouring"))]

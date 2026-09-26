@@ -30,15 +30,7 @@ in-house and the priority order is **performance > stability >
 memory > binary size**. Not drop-in `wtransport`-compatible; a
 deliberately-narrower API surface.
 
-## Design philosophy
-
-Part of the larger [grpcx](../../README.md) project. Read in
-order:
-
-1. [ARCHITECTURE.md](../../ARCHITECTURE.md)
-2. [DEPS_AUDIT.md](../../DEPS_AUDIT.md)
-3. [ROADMAP.md](../../ROADMAP.md)
-4. [docs/v6-scope.md](../../docs/v6-scope.md)
+Part of the larger [grpcx](../../README.md) project.
 
 ## License
 

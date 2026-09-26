@@ -3,8 +3,7 @@
 Hot / warm / cold path budgets, enforced once backends land
 (perf_gate wiring planned for v0.7+ once a baseline exists).
 Project priority order is **perf > stability > mem > binsize**
-(per
-[ARCHITECTURE.md § Priorities](../../ARCHITECTURE.md#priorities-project-wide)).
+(per).
 The competitor lane is `rkyv` (`compare_rkyv.rs`, lands v0.7).
 
 ## v1.0 status (project v7.0)

@@ -5,8 +5,7 @@ once backends land (perf_gate wiring planned for v0.7+ once a
 baseline exists). CI skips these with `--skip _under_budget`;
 run locally on a quiet machine.
 
-Project priority order is **perf > stability > mem > binsize** (per
-[ARCHITECTURE.md § Priorities](../../ARCHITECTURE.md#priorities-project-wide)).
+Project priority order is **perf > stability > mem > binsize** (per).
 The competitor lane is the `h3` crate (`compare_h3.rs`, lands v0.7).
 
 ## v1.0 status (project v5.0)

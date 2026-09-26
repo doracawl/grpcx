@@ -1,0 +1,33 @@
+# Vector 9.1 — Minimal unary BEGIN with inline body.
+# Stream 1, service "demo.v1.Greeter", method
+# "SayHello", kind Unary (0), 3-byte body "Hi!".
+# Total: 16 (header) + 65 (payload) = 81 bytes.
+
+# header
+01 00 00 00                     # stream_id = 1
+01                              # frame_type = BEGIN
+03                              # flags = HAS_METADATA | END_STREAM
+03 00                           # metadata_count = 3
+41 00 00 00                     # payload_len = 65
+00 00 00 00                     # reserved
+
+# metadata entry :service / demo.v1.Greeter (29 B)
+08 00                           # name_len = 8
+0f 00 00 00                     # value_len = 15
+3a 73 65 72 76 69 63 65         # ":service"
+64 65 6d 6f 2e 76 31 2e 47 72 65 65 74 65 72  # "demo.v1.Greeter"
+
+# metadata entry :method / SayHello (21 B)
+07 00                           # name_len = 7
+08 00 00 00                     # value_len = 8
+3a 6d 65 74 68 6f 64            # ":method"
+53 61 79 48 65 6c 6c 6f         # "SayHello"
+
+# metadata entry :kind / 0 (12 B)
+05 00                           # name_len = 5
+01 00 00 00                     # value_len = 1
+3a 6b 69 6e 64                  # ":kind"
+00                              # kind byte = Unary
+
+# body "Hi!"
+48 69 21

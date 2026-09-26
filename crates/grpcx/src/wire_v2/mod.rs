@@ -1,7 +1,5 @@
 //! Internal-RPC wire format v2 codec.
 //!
-//! Normative reference: `_dev/SPEC-wire-v2.md`.
-//!
 //! The v2 grammar is the protocol shared by the
 //! internal-RPC transports (`transport-shmem`,
 //! `transport-uds`, `transport-tcp-mux` v2 mode). It is

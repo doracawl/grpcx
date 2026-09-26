@@ -6,10 +6,6 @@
 //! Server-side serve loops are entered via
 //! `Server::listen_uds` / `Server::listen_uds_until`
 //! (see [`crate::Server`]).
-//!
-//! See `_dev/RFC-internal-rpc-arch.md` § 4 for the
-//! design rationale and `_dev/SPEC-wire-v2.md` for the
-//! normative wire grammar.
 
 pub(crate) mod connection;
 pub(crate) mod peer;

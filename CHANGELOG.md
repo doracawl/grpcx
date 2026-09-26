@@ -17,9 +17,7 @@ ordered newest-first.
 The internal-RPC v1 stack — three new same-host / same-network
 transports carrying wire format v2, plus a `RpcChannel` trait that
 lets generated client stubs ride either the existing v1 mux-frame
-pipelines or the v2 wire pipelines transparently. Binding plan:
-`_dev/IMPLEMENTATION-PLAN.md`; architecture: `_dev/RFC-internal-rpc-arch.md`;
-wire normative: `_dev/SPEC-wire-v2.md`.
+pipelines or the v2 wire pipelines transparently.
 
 ### Added
 
@@ -46,7 +44,7 @@ wire normative: `_dev/SPEC-wire-v2.md`.
     publishes without poking the wake pipe). Closes the per-frame
     `pipe(2)` syscall that bottlenecked throughput-class flows.
     lx64 shmem-throughput 0.093 → 1.49 GB/s (16×); macOS arm64
-    > 5 GB/s (RFC § 8 gate cleared on this hardware).
+    > 5 GB/s (perf gate cleared on this hardware).
   - `SLOTS_PER_RING` bumped from 4 → 16 (Rust + the TS N-API mirror
     `kSlotsPerRing` stays in sync); region now 128 KiB per side
     instead of 16 KiB. Gives the busy-poll producer enough headroom
@@ -73,7 +71,7 @@ wire normative: `_dev/SPEC-wire-v2.md`.
     `&self`; caller releases by calling `advance_reader`.
   - **v1.5 throughput numbers**: lx64 (Intel i7-10700K) shmem
     throughput **1.49 → 34.04 GB/s** (23×); macOS arm64 5.20 →
-    43.91 GB/s. RFC § 8 > 5 GB/s gate **6.8× over** on lx64.
+    43.91 GB/s. perf > 5 GB/s gate **6.8× over** on lx64.
   - **v1.6 — JS-side metadata block codec** in the TS transport
     packages (`@grpcx/transport-shmem`, `@grpcx/transport-uds`,
     `@grpcx/transport-tcp-mux`). Replaces N-API
@@ -132,7 +130,7 @@ wire normative: `_dev/SPEC-wire-v2.md`.
     Linux, 1 B on others). Saves ~10 % of `shmem-rtt-park` median
     on lx64 (Intel i7-10700K, kernel 6.12): 3.97 → **3.54 µs (-11 %)**.
     Smaller than the ~30-40 % naive estimate because Linux 6.12
-    `pipe(2)` is already well-optimized. The RFC § 8 < 3 µs gate
+    `pipe(2)` is already well-optimized. The perf < 3 µs gate
     is now 1.18× over (was 1.32×); closing it fully would need
     "consumer-blocked" flag in shmem to enable conditional
     `wake_signal` — deferred (the implementation would need an
@@ -148,7 +146,7 @@ wire normative: `_dev/SPEC-wire-v2.md`.
     the SQPOLL + linux_iouring fast paths, sets the accepted
     socket non-blocking, and spins `read_frame` on `WouldBlock`
     instead of paying a `read(2)` syscall per RPC. Closes the
-    RFC § 8 < 8 µs gate on lx64 (8.2 → 6.6 µs median tcpmux-rtt;
+    perf < 8 µs gate on lx64 (8.2 → 6.6 µs median tcpmux-rtt;
     new bench flag `--tcpmux-server-busy-poll`). Costs one CPU
     per active connection on the server.
   - `TcpMuxV2ServerConn` reserved.
@@ -164,7 +162,7 @@ wire normative: `_dev/SPEC-wire-v2.md`.
   / Ping / Pong) / `Flags` (END_STREAM / HAS_METADATA /
   CONTINUATION) / `MetadataEntry` + `encode_metadata_block` /
   `decode_metadata_block` + the constant-time `decode_header` /
-  `encode_header`. KAT vectors at `_dev/kat-vectors/9.{1,2,3,4}*.hex`
+  `encode_header`. KAT vectors at `crates/grpcx/tests/kat-vectors/9.{1,2,3,4}*.hex`
   validate against both the Rust codec (`kat_wire_v2`) and the TS /
   C++ codec (`@grpcx/native`).
 - **`wire_v2::pseudo` submodule** — hot-path fast helpers for
@@ -262,12 +260,12 @@ wire normative: `_dev/SPEC-wire-v2.md`.
 - **`internal-rpc-bench --tcpmux-busy-poll-us N`** flag
   added to the bench harness so the opt-in can be
   measured alongside the default.
-- **Honest RFC § 8 verdict for `tcpmux-rtt`**: lx64
+- **Honest perf-gate verdict for `tcpmux-rtt`**: lx64
   measurements with `--tcpmux-busy-poll-us` swept at
   10 / 50 / 100 µs come in at 9.21 / 9.18 / **8.94 µs**
   median (min 8.43 µs at the 100 µs window) vs 9.22 µs
   baseline — **a marginal ~3 % improvement**. `perf`
-  attribution (`grpcx-v1-bench/_dev/v1.2-perf.data`):
+  attribution:
   21 % of cycles are in the server-side SQPOLL kernel
   thread (`io_sq_thread` + `tctx_task_work_run`); 5.8 %
   in `clear_bhb_loop` (Spectre branch-history
@@ -286,10 +284,10 @@ wire normative: `_dev/SPEC-wire-v2.md`.
   expose the opt-in busy-poll knob for callers who
   control the CPU budget.
 
-### Notes (RFC § 8 perf gates)
+### Notes (perf gates)
 
 T5.4 bench harness (`comparators/internal-rpc/` + matching TS
-driver at `ts/packages/grpcx-bench/`) measured all nine RFC § 8
+driver at `ts/packages/grpcx-bench/`) measured all nine
 gates on the Linux reference box. 5 of 9 are 1.1×–1.7× over the
 threshold; shmem throughput is 54× under; the opt-in io_uring path
 is 1.4× *slower* than the T4.1 blocking serve. Two single-lever
@@ -613,7 +611,7 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
 
 ### Added
 - `codegen_ts(&Schema) -> String` — TypeScript backend emitter for
-  the protobuf schema (T1.2 of the internal-RPC v1 plan). Emits
+  the protobuf schema (T1.2). Emits
   self-contained `.ts` source with `@grpcx/core` / `@grpcx/native`
   imports, message interfaces, descriptor tables, enum
   declarations, a `class XxxClient` covering all four RPC kinds

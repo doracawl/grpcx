@@ -3,7 +3,7 @@
 //! `codegen.rs` (Rust emitter); the IR (`Schema` /
 //! `Message` / `Field` / etc.) is shared.
 //!
-//! Design (per `_dev/RFC-internal-rpc-arch.md` § 6):
+//! Design:
 //! - All performance-critical work runs in `@grpcx/native`
 //!   (a N-API module that ships in T2.2). The emitted TS
 //!   is a thin shim: typed `interface`s for messages, a

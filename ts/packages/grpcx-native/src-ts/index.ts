@@ -4,9 +4,7 @@
  * decoder.
  *
  * Hot path lives in C++; this file is only the type-safe
- * facade. Normative refs:
- *   - Wire grammar: `_dev/SPEC-wire-v2.md`
- *   - RFC: `_dev/RFC-internal-rpc-arch.md` § 6.
+ * facade.
  */
 
 import { createRequire } from "node:module";
@@ -25,7 +23,7 @@ const native = requireCJS("node-gyp-build")(
 
 export const HEADER_LEN: number = native.HEADER_LEN;
 
-/** Frame type byte values (SPEC § 4). */
+/** Frame type byte values. */
 export enum FrameType {
   Begin = 0x01,
   Data = 0x02,
@@ -35,7 +33,7 @@ export enum FrameType {
   Pong = 0x06,
 }
 
-/** Flag bits on the flags byte (SPEC § 2.2). */
+/** Flag bits on the flags byte. */
 export const Flags = {
   EndStream: 0x01,
   HasMetadata: 0x02,

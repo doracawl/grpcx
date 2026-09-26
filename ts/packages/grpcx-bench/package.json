@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "T5.4 TS-side bench harness — exercises the two TS+N-API gates from RFC § 8 (shmem unary RTT, UDS unary RTT). Spawns the Rust example servers, drives them from the TS transport packages, emits a JSON result file with a hardware fingerprint.",
+  "description": "T5.4 TS-side bench harness — exercises the two TS+N-API perf gates (shmem unary RTT, UDS unary RTT). Spawns the Rust example servers, drives them from the TS transport packages, emits a JSON result file with a hardware fingerprint.",
   "main": "src-ts/index.mjs",
   "files": ["src-ts"],
   "scripts": {

@@ -1,5 +1,5 @@
 //! io_uring perf smoke for `transport-tcp-mux v2` (T4.2
-//! gate 1 — RFC § 5 / § 8: median loopback RTT < 8 µs on
+//! gate 1: median loopback RTT < 8 µs on
 //! reference hardware).
 //!
 //! Linux-only and `#[ignore]` by default — the perf gate
@@ -95,7 +95,7 @@ fn unary_rtt_median_under_8us() {
         median_ns as f64 / 1_000.0,
         samples[(n * 99) / 100]
     );
-    // The 8-µs bar is the RFC ceiling; the T5.4 bench
+    // The 8-µs bar is the gate ceiling; the T5.4 bench
     // harness will gate it. Assert a generous 50-µs
     // soft bar here so the test catches a regression
     // by 10×+ without churning on small variations.

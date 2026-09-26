@@ -129,7 +129,7 @@ impl UdsServerConn {
             } else if e.name == PSEUDO_METHOD {
                 method = String::from_utf8_lossy(e.value).into_owned();
             } else if e.name == PSEUDO_KIND {
-                // SPEC § 4.1 — receivers MAY validate the
+                // Receivers MAY validate the
                 // kind byte against the codegen schema.
                 // v1 accepts any 0..=4; codegen-tied
                 // validation is a T1.2 surface.
@@ -287,7 +287,7 @@ impl UdsServerConn {
         encode_metadata_block(&trailing_entries, &mut meta_buf);
 
         // Single (or empty) response body → inline into
-        // END per SPEC § 6.1 MUST.
+        // END (required by the wire format).
         if bodies.len() <= 1 {
             let body = bodies.into_iter().next().unwrap_or_default();
             let header = Header {
@@ -356,8 +356,7 @@ impl Server {
     /// `transport-uds`. Blocks until the server is shut
     /// down (does not return — wrap in a thread).
     ///
-    /// **Stale socket files are not auto-removed** —
-    /// see RFC § 4.3. A residual file from a prior run
+    /// **Stale socket files are not auto-removed**. A residual file from a prior run
     /// causes `bind` to fail with
     /// `RpcError::Transport("uds: bind failed ...")`.
     pub fn listen_uds(&self, path: &Path) -> Result<(), RpcError> {
@@ -372,7 +371,7 @@ impl Server {
     pub fn listen_uds_until(&self, path: &Path, stop: &AtomicBool) -> Result<(), RpcError> {
         let listener = UnixListener::bind(path).map_err(|_| {
             RpcError::Transport(
-                "uds: bind failed (address in use? — RFC § 4.3 documents the reclaim recipe)",
+                "uds: bind failed (address in use? — a stale socket file must be reclaimed first)",
             )
         })?;
         listener

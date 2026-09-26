@@ -46,10 +46,7 @@ trusted-LAN deployments get a perf-first / weak-security
 path: shared-memory ringbuf (~1 µs RTT) for same-host
 Rust↔Rust, AF_UNIX (~10 µs) for same-host TS↔Rust,
 io_uring-upgraded tcp-mux (~15 µs) for trusted LAN.
-One wire format, three transports, Rust + TS day-1. See
-[`../../_dev/RFC-internal-rpc-arch.md`](../../_dev/RFC-internal-rpc-arch.md)
-for the full design, threat model, and v1 delivery
-plan.
+One wire format, three transports, Rust + TS day-1.
 
 ## Status (v0.1 — API skeleton)
 
@@ -60,7 +57,7 @@ surface is frozen with `unimplemented!()` bodies —
 + `Server` stubs + ALPN constants. Implementation lands
 across v0.2-v0.7.
 
-## Scope (v10 final form, see [`docs/v10-scope.md`](../../docs/v10-scope.md))
+## Scope (v10 final form)
 
 - **Service abstraction** — `Service` trait + `Method`
   metadata + `RpcKind` (unary / server-stream / client-
@@ -112,5 +109,4 @@ L10 grpcx           🚧 v0.1 (this crate — final layer)
 L10 is an **orchestration layer**: it depends on L4
 (QUIC), L5 (HTTP/3), L6 (WebTransport), L8 (`.proto`
 codegen), and L9 (WebSocket) but doesn't reimplement
-their primitives. See
-[`../../docs/v10-scope.md`](../../docs/v10-scope.md).
+their primitives.

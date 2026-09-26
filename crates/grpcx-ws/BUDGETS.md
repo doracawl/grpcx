@@ -3,8 +3,7 @@
 Hot / warm / cold path budgets, enforced once backends
 land (perf_gate wiring planned for v0.7+ once a baseline
 exists). Project priority order is **perf > stability >
-mem > binsize** (per
-[ARCHITECTURE.md § Priorities](../../ARCHITECTURE.md#priorities-project-wide)).
+mem > binsize** (per).
 The competitor lane is `tungstenite`
 (`compare_tungstenite.rs`, lands v0.7+).
 

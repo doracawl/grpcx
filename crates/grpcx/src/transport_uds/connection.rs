@@ -3,7 +3,7 @@
 //!
 //! One connection carries many concurrent RPCs through
 //! distinct `stream_id`s; client-allocated ids are odd
-//! and strictly increasing per SPEC § 3.
+//! and strictly increasing
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -20,7 +20,7 @@ use crate::wire_v2::{
 use crate::{Metadata, Method, PeerCred, RpcChannel, RpcError, Status, StatusCode};
 
 /// Kernel send / receive buffer size set on every UDS
-/// socket the transport creates. Matches the RFC § 4
+/// socket the transport creates. Matches the
 /// ceiling constraint (16 MiB) — large enough that a
 /// 16 MiB v2 frame drains in one writev call.
 const SOCKET_BUF_BYTES: i32 = 16 * 1024 * 1024;
@@ -34,13 +34,13 @@ const INITIAL_RECV_BUF: usize = 64 * 1024;
 /// server. 1 MiB messages × 64K = 64 GiB before bail.
 const MAX_RESPONSE_FRAMES: usize = 65_536;
 
-/// Pseudo-header for the gRPC service name (SPEC § 4.1).
+/// Pseudo-header for the gRPC service name.
 const PSEUDO_SERVICE: &[u8] = b":service";
 /// Pseudo-header for the gRPC method name.
 const PSEUDO_METHOD: &[u8] = b":method";
-/// Pseudo-header for the RPC kind (SPEC § 4.1).
+/// Pseudo-header for the RPC kind.
 const PSEUDO_KIND: &[u8] = b":kind";
-/// Pseudo-header for application status code (SPEC § 4.3).
+/// Pseudo-header for application status code.
 const PSEUDO_STATUS: &[u8] = b":status";
 /// Pseudo-header for application status message.
 const PSEUDO_STATUS_MSG: &[u8] = b":status-msg";
@@ -87,7 +87,7 @@ impl UdsConnection {
     /// `path`. `authority` is the logical
     /// `:authority`-equivalent for this connection; it
     /// rides along on every outgoing BEGIN frame but is
-    /// not derived from `path` (RFC § 4 / SPEC § 4.1).
+    /// not derived from `path`.
     pub fn connect(path: &Path, authority: &str) -> Result<Self, RpcError> {
         let stream =
             UnixStream::connect(path).map_err(|_| RpcError::Transport("uds: connect failed"))?;
@@ -97,7 +97,7 @@ impl UdsConnection {
             stream,
             authority: String::from(authority),
             // Client-allocated stream ids are odd and
-            // strictly increasing (SPEC § 3.1).
+            // strictly increasing.
             next_stream_id: 1,
             peer_cred,
             recv_buf: Vec::with_capacity(INITIAL_RECV_BUF),
@@ -180,7 +180,7 @@ impl UdsConnection {
         let stream_id = self.allocate_stream_id();
         // First request rides BEGIN (inline); the rest
         // come via DATA frames; the last DATA carries
-        // END_STREAM (SPEC § 6.3).
+        // END_STREAM.
         let first = bodies.first().copied().unwrap_or(&[]);
         let only_one = bodies.len() <= 1;
         self.send_begin(
@@ -242,7 +242,7 @@ impl UdsConnection {
 
     fn allocate_stream_id(&mut self) -> u32 {
         let id = self.next_stream_id;
-        // SPEC § 3.2: stream ids are never reused. On
+        // Stream ids are never reused. On
         // overflow the connection must be torn down by
         // the caller — we surface that as a transport
         // error on the next allocation by saturating.
@@ -272,7 +272,7 @@ impl UdsConnection {
         // + the vast majority of real calls): hand-encode
         // the three pseudo-header entries into a 128-byte
         // stack buffer. No `Vec<MetadataEntry>`, no
-        // `vec![0u8; meta_len]`. SPEC § 5 says
+        // `vec![0u8; meta_len]`. The wire caps
         // `name_len <= NAME_LEN_MAX = 1024`, so a 128 B
         // buffer fits any (`:service`, `:method`,
         // `:kind`) triple with `service.len() + method.len()
@@ -396,7 +396,7 @@ impl UdsConnection {
                     }
                     if header.flags.contains(Flags::END_STREAM) {
                         // DATA-with-END is legal per
-                        // SPEC § 4.2 — no trailers.
+                        // no trailers.
                         return Ok((bodies, Metadata::default()));
                     }
                 }
@@ -438,8 +438,7 @@ impl UdsConnection {
                 }
                 FrameType::Pong => {
                     // Stray PONG (we did not send a PING)
-                    // — ignore per SPEC § 4.5 receiver
-                    // semantics.
+                    // — ignore.
                 }
                 FrameType::Begin => {
                     return Err(RpcError::Transport("uds: server sent BEGIN to client"));
@@ -567,7 +566,7 @@ fn entries_to_metadata(entries: &[MetadataEntry<'_>]) -> Metadata {
 
 /// Extract `:status` / `:status-msg` from trailing
 /// metadata, converting a non-OK status into
-/// `RpcError::Status` per the RFC convention.
+/// `RpcError::Status` per the transport convention.
 fn extract_status_then_finish(
     bodies: Vec<Vec<u8>>,
     mut trailing: Metadata,

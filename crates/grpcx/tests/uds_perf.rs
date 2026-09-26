@@ -6,7 +6,7 @@
 //!     --test uds_perf -- --ignored --nocapture
 //! ```
 //!
-//! The RFC § 4 ceiling target is **< 5 µs median** unary
+//! The ceiling target is **< 5 µs median** unary
 //! RTT on reference hardware (Linux 6.x, 8-core x86_64,
 //! `taskset`-pinned). This file is a sanity smoke, not
 //! the gating bench — the criterion-based gating bench
@@ -104,7 +104,7 @@ fn unary_rtt_smoke() {
     println!("  p50  = {p50:?}");
     println!("  p90  = {p90:?}");
     println!("  p99  = {p99:?}");
-    println!("  (RFC § 4 ceiling: p50 < 5 µs on reference HW)");
+    println!("  (ceiling: p50 < 5 µs on reference HW)");
 
     stop.store(true, Ordering::Relaxed);
     let _ = server_thread.join();

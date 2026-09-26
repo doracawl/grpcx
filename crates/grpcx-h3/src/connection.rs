@@ -9,7 +9,7 @@
 //! - frames body chunks via DATA frames,
 //! - emits GOAWAY on graceful shutdown (RFC 9114 §5.2).
 //!
-//! Out of scope for v0.5 (defers per `docs/v5-scope.md`):
+//! Out of scope for v0.5:
 //! - QPACK dynamic table — encoder / decoder instruction streams
 //!   are opened (one each per direction) and their payload is
 //!   drained-and-ignored. v0.6 wires real instructions.

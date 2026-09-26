@@ -26,8 +26,7 @@
 //! failure permanently disables the io_uring path for
 //! that connection (`ring = None`).
 //!
-//! Per RFC `_dev/RFC-v1.1-iouring-sqpoll-server.md` § 5
-//! follow-up: closing the < 8 µs gate requires symmetric
+//! Closing the < 8 µs gate requires symmetric
 //! io_uring on both client and server.
 
 #![cfg(all(target_os = "linux", feature = "transport-tcp-mux-iouring"))]

@@ -5,8 +5,7 @@ backends land (perf_gate wiring planned for v0.6+ once a baseline
 exists). CI skips these with `--skip _under_budget`; run locally on
 a quiet machine.
 
-Project priority order is **perf > stability > mem > binsize** (per
-[ARCHITECTURE.md § Priorities](../../ARCHITECTURE.md#priorities-project-wide)).
+Project priority order is **perf > stability > mem > binsize** (per).
 The competitor lane is `rustls` (`compare_rustls.rs`, lands v0.7).
 
 ## v0.1 status

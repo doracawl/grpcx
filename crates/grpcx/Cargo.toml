@@ -3,7 +3,7 @@ name = "grpcx"
 # Literal, NOT `version.workspace = true`. L10 runs its own v0.x → v1.0
 # cadence; the workspace package version (1.1.0) tracks L1's released
 # surface. grpcx joins the project-wide `v10.x` label only when L10
-# closes. See ../../docs/v10-scope.md.
+# closes.
 version = "0.25.0"
 edition = "2024"
 description = "gRPC core for the grpcx stack — service trait + client/server runtime over HTTP/3 (grpcx/h3), WebSocket (grpcx/ws-mux), cleartext HTTP/2 (h2c, the tonic/grpc-go interop bridge), and raw-TCP mux (grpcx/tcp-mux, bare-metal) transports. No tonic, no prost, no hyper."
@@ -50,7 +50,7 @@ transport-h2-tls = ["transport-h2", "dep:grpcx-crypto"]
 # handshake. The mux codec is pure alloc; L1 rides along
 # for the reactor idle park on `TcpTransport`.
 transport-tcp-mux = ["dep:grpcx-io", "dep:grpcx-rt"]
-# T4.2 of the internal-RPC v1 plan: opt-in io_uring fast
+# T4.2: opt-in io_uring fast
 # path for the wire-v2 server side of `transport-tcp-mux`.
 # Linux-only at the cfg(target_os) level — enabling on
 # macOS / FreeBSD pulls the `grpcx-rt` iouring feature
@@ -60,14 +60,13 @@ transport-tcp-mux = ["dep:grpcx-io", "dep:grpcx-rt"]
 # Linux runner; turn on with `--features transport-tcp-mux-iouring`.
 transport-tcp-mux-iouring = ["transport-tcp-mux", "grpcx-rt/iouring"]
 # Internal-RPC same-host transport over AF_UNIX
-# (`_dev/RFC-internal-rpc-arch.md` § 4 / wire v2 per
-# `_dev/SPEC-wire-v2.md`). Carries `wire_v2` frames over
+# (wire v2). Carries `wire_v2` frames over
 # `std::os::unix::net::UnixStream`. Weak-security path —
 # trust comes from POSIX uid via `SO_PEERCRED`.
 transport-uds = ["dep:grpcx-io", "dep:grpcx-rt"]
 # Internal-RPC same-host transport over POSIX
-# shared memory + UDS rendezvous control plane
-# (`_dev/RFC-internal-rpc-arch.md` § 3). T3.1 lands
+# shared memory + UDS rendezvous control plane.
+# T3.1 lands
 # the rendezvous + region attach; the SPSC ringbuf data
 # plane (T3.2) layers on top. Depends on transport-uds
 # for the control-channel byte path.
@@ -75,7 +74,7 @@ transport-shmem = ["transport-uds"]
 
 [dependencies]
 # Transport edges — optional, see [features]. The dep
-# direction rule in ../../ARCHITECTURE.md applies:
+# direction rule applies:
 # lower-layer `grpcx-*` only. grpcx-wt (L6, browser
 # WebTransport) is a v1.x edge; the grpcx-pb (L8) codegen
 # edge stays out of L10 — codegen consumers depend on
@@ -104,8 +103,7 @@ grpcx-io = { path = "../grpcx-io", version = "1.4.0", optional = true }
 
 [dev-dependencies]
 # Loopback e2e tests mint a self-signed cert. Same
-# bench/test-only exception class as L3/L5 (see
-# ../../DEPS_AUDIT.md).
+# bench/test-only exception class as L3/L5.
 rcgen = { workspace = true }
 # The proto!-macro e2e (generated typed stubs over a real
 # loopback RPC). In-workspace crates — the layer-direction
@@ -113,4 +111,4 @@ rcgen = { workspace = true }
 grpcx-pb = { path = "../grpcx-pb" }
 grpcx-pb-derive = { path = "../grpcx-pb-derive" }
 # v0.7 adds `tonic` for the gating e2e comparison harness
-# (charter upgraded 2026-06-10 — see docs/v10-scope.md).
+# (charter upgraded 2026-06-10).

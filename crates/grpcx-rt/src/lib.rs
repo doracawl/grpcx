@@ -20,8 +20,6 @@
 //! [`Runtime::block_on`]. The shared `sleep` / `readable` primitives
 //! dispatch to whichever runtime is current; [`yield_now`] plus a
 //! cooperative budget keep a busy task from starving its worker's peers.
-//!
-//! See `../../docs/v2-scope.md`.
 
 extern crate alloc;
 

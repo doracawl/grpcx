@@ -591,7 +591,7 @@ h2c), zero added deps. See SPEC.md § grpcx/tcp-mux.
 
 **The DX pass + the H2 interop bridge.** Two work streams
 since v10.0: the tonic-habit usability pass
-([docs/dx-scope.md](../../docs/dx-scope.md) D1-D6) and the
+(D1-D6) and the
 h2c transport chartered as the interop bridge to existing
 gRPC deployments.
 **Gate delivered: live bidirectional interop with tonic
@@ -599,7 +599,7 @@ over h2c** — grpcx client ↔ tonic server and tonic client
 ↔ grpcx server, 16 B / 1 KiB / 64 KiB echo + error-status
 propagation (`comparators/tonic-grpcx`, `interop` bin).
 
-### Added — DX pass (D1-D6, docs/dx-scope.md)
+### Added — DX pass (D1-D6)
 - `CallContext` — symmetric per-call context (request
   metadata out, trailing metadata back) replacing tonic's
   `Request<T>`/`Response<T>` wrapper noise; generated
@@ -618,7 +618,6 @@ propagation (`comparators/tonic-grpcx`, `interop` bin).
   `grpcx-pb`.
 - proto3 dialect front-end in grpcx-pb (editions-2023
   core; proto3 translated at the boundary).
-- `docs/MIGRATING-FROM-TONIC.md`.
 
 ### Added — H2 interop bridge (charter 2026-06-11)
 - `grpcx-h2` crate (L5 sibling): sans-IO HTTP/2

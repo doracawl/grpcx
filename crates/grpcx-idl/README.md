@@ -79,5 +79,4 @@ L10 grpcx           ☐
 L7 is a different design class from L1-L6: a **pure-codec
 layer**. No syscalls, no IO, no async, no network. The schema
 + wire format here is what L8's `.proto` importer translates
-to, and what L10's RPC stubs eventually use. See
-[../../docs/v7-scope.md](../../docs/v7-scope.md).
+to, and what L10's RPC stubs eventually use.

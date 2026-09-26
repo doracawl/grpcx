@@ -9,7 +9,7 @@
 //!   Literal with Name Reference (§4.5.4 with T = static), and
 //!   Literal with Literal Name (§4.5.6).
 //!
-//! Out of scope for v0.3 (defers per `docs/v5-scope.md`):
+//! Out of scope for v0.3:
 //! - Dynamic table (v0.6) — and with it, encoder / decoder
 //!   instruction streams.
 //! - Post-Base patterns (§4.5.3 / §4.5.5).

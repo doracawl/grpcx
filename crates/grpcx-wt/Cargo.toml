@@ -3,7 +3,7 @@ name = "grpcx-wt"
 # Literal, NOT `version.workspace = true`. L6 runs its own v0.x → v1.0
 # cadence; the workspace package version (1.1.0) tracks L1's released
 # surface. grpcx-wt joins the project-wide `v6.x` label only when
-# L6 closes. See ../../docs/v6-scope.md.
+# L6 closes.
 version = "1.0.0"
 edition = "2024"
 description = "WebTransport over HTTP/3 (RFC 9220 + draft-ietf-webtrans-http3) on the grpcx stack. A wtransport replacement. No libc, no mio, no tokio, no quinn, no h3, no wtransport."
@@ -20,7 +20,7 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
-# Lower-layer grpcx-* only (dep direction rule, ARCHITECTURE.md).
+# Lower-layer grpcx-* only (dep direction rule).
 # grpcx-io L1; grpcx-rt L2; grpcx-crypto L3; grpcx-quic L4;
 # grpcx-h3 L5; grpcx-wt L6.
 grpcx-io = { path = "../grpcx-io" }

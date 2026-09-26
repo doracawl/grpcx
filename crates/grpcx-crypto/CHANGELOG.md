@@ -126,7 +126,7 @@ the lab-internal v3 trigger; this release is the SemVer anchor.
   Same caveat as `grpcx-io` / `grpcx-rt`.
 
 ### Deferred (post-v1.0)
-- Cross-OS `compare_rustls` publish + `PERFORMANCE.md` consolidation
+- Cross-OS `compare_rustls` publish + consolidation
   → v1.x perf pass (bench harness in place; only the measurement
   publication is deferred).
 - `tests/perf_gate.rs` regression gate → v1.x perf pass.
@@ -391,8 +391,7 @@ the bodies land.
 
 ### Dependencies
 - `ring = { workspace = true }` added as a direct dep. Same
-  time-bounded 0-dep exception as `rustls` (see
-  [`../../DEPS_AUDIT.md`](../../DEPS_AUDIT.md) § L3 crypto interim
+  time-bounded 0-dep exception as `rustls` (L3 crypto interim
   wrapper). Already transit-pulled via `rustls`'s `["ring"]`
   feature; the direct dep is so `grpcx-crypto` can name ring's
   AEAD / digest / HMAC / HKDF primitives at the wrapper trait impl
@@ -421,6 +420,5 @@ design docs synced, following the same bootstrap pattern as L1 + L2.
 - `grpcx-io` (path = "../grpcx-io"), `grpcx-rt` (path = "../grpcx-rt")
   — lower-layer `grpcx-*` only.
 - `rustls` (workspace dep, `features = ["std", "ring"]`) — documented
-  time-bounded exception per [`../../DEPS_AUDIT.md`](../../DEPS_AUDIT.md)
-  § L3 crypto interim wrapper. Retire-when: external cryptographer
+  time-bounded exception (L3 crypto interim wrapper). Retire-when: external cryptographer
   review window opens AND self-impl passes BoGo + NIST CAVP.

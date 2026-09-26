@@ -12,8 +12,7 @@ crate.
 Darwin `kqueue` + FreeBSD `kqueue` live; at parity-or-better with
 `mio` on every measured bench across 3 OSes; io_uring lane 1.29× faster
 than `mio` epoll at N ∈ {8, 64, 256}. Next: v0.9 doc polish + CI; then
-v0.10 fuzz + coverage; then L2 `grpcx-rt`. See
-[ROADMAP.md](./ROADMAP.md).
+v0.10 fuzz + coverage; then L2 `grpcx-rt`.
 
 ## Project principles
 
@@ -23,7 +22,7 @@ v0.10 fuzz + coverage; then L2 `grpcx-rt`. See
    `grpcx-crypto` initially wraps `rustls` + `*ring*` (interim form,
    2026-05-28 → external-cryptographer-review window) — full
    self-implementation deferred so the lab doesn't ship unreviewed
-   crypto. See [DEPS_AUDIT.md](./DEPS_AUDIT.md) for the audit trail.
+   crypto.
 2. **Bottom-up.** No layer enters the next until its perf / API / docs /
    tests are the indisputable best in the Rust ecosystem for its scope.
 3. **Protobuf editions only.** We compile edition 2023 and forward. No
@@ -33,8 +32,7 @@ v0.10 fuzz + coverage; then L2 `grpcx-rt`. See
    does not bind to HTTP/3.
 5. **Decisions resolve to the upper bound.** Not ROI, not convenience.
 6. **Priority order: perf > stability > mem > binsize.** Every design
-   tradeoff resolves in that order. See
-   [ARCHITECTURE.md](./ARCHITECTURE.md#priorities-project-wide).
+   tradeoff resolves in that order.
 
 ## Layers
 
@@ -52,13 +50,10 @@ v0.10 fuzz + coverage; then L2 `grpcx-rt`. See
 | 10 | `grpcx`          | `tonic`              | — |
 
 † L3 interim form uses `rustls` + `*ring*` until the external
-cryptographer-review window opens; self-implementation deferred (see
-[DEPS_AUDIT.md § L3](./DEPS_AUDIT.md)).
+cryptographer-review window opens; self-implementation deferred.
 
 ‡ L7 ↔ L8 swap (2026-05-28): our own IDL is L7 (implemented first);
 `.proto` importer is L8 (atop L7's codec).
-
-See [ROADMAP.md](./ROADMAP.md) for the trigger criteria between layers.
 
 ## Where we are now (L1 `grpcx-io`)
 
@@ -66,7 +61,7 @@ See [ROADMAP.md](./ROADMAP.md) for the trigger criteria between layers.
   kqueue. (Windows IOCP **removed from v1 scope** — no validation
   hardware reachable as of 2026-05-28.)
 - **Cross-OS bench numbers** — grpcx-io at parity-or-better with mio
-  on every measured op; full table in [PERFORMANCE.md](./PERFORMANCE.md).
+  on every measured op.
 - **Validation hardware** — Linux on `lx64` (Debian 13 / i7-10700K),
   Darwin on the dev host, FreeBSD on a KVM VM hosted by `lx64`.
 
@@ -99,14 +94,6 @@ fn main() -> IoResult<()> {
 For the `io_uring`-specific completion API on Linux, use
 `grpcx_io::Ring` (sibling to `Poll`, not a substitute — see
 [crates/grpcx-io/README.md](./crates/grpcx-io/README.md)).
-
-## Architecture + docs
-
-- [ARCHITECTURE.md](./ARCHITECTURE.md) — Stones and cement under 0-dep + priority axes
-- [DEPS_AUDIT.md](./DEPS_AUDIT.md) — Why each layer must be rewritten; L3 wrapper exception
-- [ROADMAP.md](./ROADMAP.md) — L1 → L10 layer triggers + project priorities
-- [PERFORMANCE.md](./PERFORMANCE.md) — Cross-OS bench numbers + methodology
-- [docs/v1-scope.md](./docs/v1-scope.md) — Current version scope (v1 = L1)
 
 ## License
 

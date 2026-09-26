@@ -1,10 +1,10 @@
-// KAT — TS / C++ side reproduces SPEC § 9 byte-for-byte.
+// KAT — TS / C++ side reproduces the wire-v2 KAT vectors
+// byte-for-byte.
 //
-// T5.1 of `_dev/IMPLEMENTATION-PLAN.md` makes
-// `_dev/kat-vectors/9.x-*.hex` the single source of
-// truth — both this test and the Rust `kat_wire_v2.rs`
+// `crates/grpcx/tests/kat-vectors/9.x-*.hex` is the
+// single source of truth — both this test and the Rust `kat_wire_v2.rs`
 // load the same files (whitespace-tolerant,
-// `#`-comments-to-EOL). If the SPEC § 9 bytes change,
+// `#`-comments-to-EOL). If the vector bytes change,
 // update the hex files; both codecs must keep
 // round-tripping them.
 //
@@ -35,9 +35,9 @@ const REPO_ROOT = path.resolve(
   "..",
   "..",
 );
-const KAT_DIR = path.join(REPO_ROOT, "_dev", "kat-vectors");
+const KAT_DIR = path.join(REPO_ROOT, "crates", "grpcx", "tests", "kat-vectors");
 
-/** Load a KAT vector from `_dev/kat-vectors/{name}`.
+/** Load a KAT vector from `crates/grpcx/tests/kat-vectors/{name}`.
  *  `#` starts an end-of-line comment; whitespace
  *  (including newlines) is ignored; every other token
  *  is a 2-hex-digit byte. Matches the Rust `load_kat`

@@ -5,8 +5,7 @@ once backends land (perf_gate wiring planned for v0.6+ once a
 baseline exists). CI skips these with `--skip _under_budget`;
 run locally on a quiet machine.
 
-Project priority order is **perf > stability > mem > binsize** (per
-[ARCHITECTURE.md § Priorities](../../ARCHITECTURE.md#priorities-project-wide)).
+Project priority order is **perf > stability > mem > binsize** (per).
 The competitor lane is `quinn` (`compare_quinn.rs`, lands v0.7).
 
 ## v1.0 status (project v4.0)
@@ -106,4 +105,4 @@ v1.0 break-down by crate (`.text` share, top contributors):
 — roughly 1/9th the size of `rustls` and 1/5th of `ring`. The
 v1.x self-impl crypto pass will collapse the `rustls` + `ring`
 contributions; the L4 contribution is already at the BINSIZE
-ceiling we set in `docs/v4-scope.md`.
+ceiling we set for L4.

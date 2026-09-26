@@ -47,16 +47,7 @@ in-house and the priority order is **performance > stability > memory
 > binary size**. Not drop-in `tokio`-compatible; a from-scratch
 runtime over `grpcx-io`.
 
-## Design philosophy
-
-Part of the larger [grpcx](../../README.md) project. Read in order:
-
-1. [ARCHITECTURE.md](../../ARCHITECTURE.md) — stones / cement / layer
-   discipline / priority axes
-2. [DEPS_AUDIT.md](../../DEPS_AUDIT.md) — why every layer is rewritten
-3. [ROADMAP.md](../../ROADMAP.md) — L1 → L10 with per-layer triggers
-4. [docs/v2-scope.md](../../docs/v2-scope.md) — L2 scope + 11 work
-   units + checkpoints + per-checkpoint design notes
+Part of the larger [grpcx](../../README.md) project.
 
 ## License
 

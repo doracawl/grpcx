@@ -6,7 +6,7 @@ resolver = "2"
 members = [
     # Stones — 0-runtime-dep infrastructure crates, independently
     # publishable. Lifted out of the grpcx-* stack per the
-    # stone/steel/cement methodology (see _dev/ARCHITECTURE.md).
+    # stone/steel/cement methodology.
     "crates/base64-rfc4648",
     "crates/byte-cursor",
     "crates/http1-syntax",
@@ -46,8 +46,7 @@ exclude = [
 #
 # grpcx rewrites every infrastructure layer L1-L10 (OS IO abstraction,
 # async runtime, crypto, QUIC, HTTP/3, WebTransport, protobuf editions
-# compiler, IDL, HTTP/2, RPC core) in-house as a `grpcx-*` crate. See
-# ARCHITECTURE.md and DEPS_AUDIT.md.
+# compiler, IDL, HTTP/2, RPC core) in-house as a `grpcx-*` crate.
 #
 # The only crate that may appear here is bench tooling reached from
 # `grpcx-*` crates' `benches/`. Any item touching `src/` or non-bench
@@ -73,8 +72,7 @@ sha1 = { version = "0.10", default-features = false }
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 # DOCUMENTED, TIME-BOUNDED 0-DEP EXCEPTION — the only non-grpcx-*
 # runtime dep allowed inside `src/`. Lives only in `grpcx-crypto`.
-# See DEPS_AUDIT.md § L3 crypto interim wrapper for the retire-when
-# condition (external cryptographer review window opens AND self-impl
+# Retire-when condition: (external cryptographer review window opens AND self-impl
 # passes BoGo + NIST CAVP). `ring` is the crypto provider; `std` is
 # required by rustls itself.
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }

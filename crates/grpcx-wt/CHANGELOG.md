@@ -13,7 +13,7 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 **Project v6.0 release** — L6 closes. Stabilisation drop on
 top of v0.6: `sizes.rs` const_asserts, fuzz harness, examples,
-BUDGETS / coverage gate, ROADMAP flip. No new functional
+BUDGETS / coverage gate. No new functional
 surface; semver-stable from here.
 
 ### Added

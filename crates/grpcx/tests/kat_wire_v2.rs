@@ -1,18 +1,17 @@
-//! Wire-format v2 KAT — known-answer test vectors from
-//! `_dev/SPEC-wire-v2.md` § 9.
+//! Wire-format v2 KAT — known-answer test vectors.
 //!
 //! Every test pair drives the codec in two directions:
-//! 1. Decode the SPEC byte vector into a `Header` (and
+//! 1. Decode the KAT byte vector into a `Header` (and
 //!    metadata block / payload when present), assert
 //!    every field matches.
 //! 2. Re-encode the structured form and assert the bytes
-//!    match the SPEC vector exactly.
+//!    match the KAT vector exactly.
 //!
 //! Conformance to v2 means both directions succeed for
 //! every vector in this file.
 //!
-//! T5.1 makes `_dev/kat-vectors/9.x-*.hex` the single
-//! source of truth — these tests load the SPEC byte
+//! `tests/kat-vectors/9.x-*.hex` is the single
+//! source of truth — these tests load the byte
 //! sequences from those files (via [`load_kat`]) rather
 //! than inlining them. The TS / C++ KAT test
 //! (`ts/packages/grpcx-native/test/kat_wire_v2.test.mjs`)
@@ -28,16 +27,13 @@ use grpcx::wire_v2::{
     entry_wire_len,
 };
 
-/// Load a KAT vector from `_dev/kat-vectors/{name}.hex`.
+/// Load a KAT vector from `tests/kat-vectors/{name}.hex`.
 /// `#` starts an end-of-line comment; whitespace
 /// (including newlines) is ignored; every other token is
 /// a 2-hex-digit byte read left-to-right, top-to-bottom.
 fn load_kat(name: &str) -> Vec<u8> {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    // crates/grpcx → workspace root → _dev/kat-vectors
-    path.push("..");
-    path.push("..");
-    path.push("_dev");
+    path.push("tests");
     path.push("kat-vectors");
     path.push(name);
     let text = std::fs::read_to_string(&path)
@@ -56,14 +52,14 @@ fn load_kat(name: &str) -> Vec<u8> {
 }
 
 // ============================================================
-// § 9.1 — Minimal unary BEGIN with inline body
+// Vector 9.1 — Minimal unary BEGIN with inline body
 // ============================================================
 
-/// SPEC § 9.1 — stream 1, service "demo.v1.Greeter",
+/// stream 1, service "demo.v1.Greeter",
 /// method "SayHello", kind Unary (0), body "Hi!".
 ///
 /// Total: 16 + 65 = 81 bytes. Loaded from
-/// `_dev/kat-vectors/9.1-unary-begin.hex`.
+/// `tests/kat-vectors/9.1-unary-begin.hex`.
 fn kat_9_1() -> Vec<u8> {
     load_kat("9.1-unary-begin.hex")
 }
@@ -135,7 +131,7 @@ fn kat_9_1_encode() {
 }
 
 // ============================================================
-// § 9.2 — Minimal END with no trailers
+// Vector 9.2 — Minimal END with no trailers
 // ============================================================
 
 #[test]
@@ -159,7 +155,7 @@ fn kat_9_2_round_trip() {
 }
 
 // ============================================================
-// § 9.3 — RESET with Cancelled
+// Vector 9.3 — RESET with Cancelled
 // ============================================================
 
 #[test]
@@ -190,7 +186,7 @@ fn kat_9_3_round_trip() {
 }
 
 // ============================================================
-// § 9.4 — PING with opaque payload
+// Vector 9.4 — PING with opaque payload
 // ============================================================
 
 #[test]

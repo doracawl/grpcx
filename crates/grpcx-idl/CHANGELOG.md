@@ -47,7 +47,7 @@ coverage ≥ 95 % (96.75 % lines).
   9.7-10.5 M execs each on the smoke pass, zero crashes.
 
 ### Deferred to v1.x
-- Cross-OS `compare_rkyv` publish + `PERFORMANCE.md` — same
+- Cross-OS `compare_rkyv` publish — same
   charter as L1-L6 (harness lands in perf pass, numbers later).
   rkyv has a complex generic API; an apples-to-apples codec-
   only bench needs care.

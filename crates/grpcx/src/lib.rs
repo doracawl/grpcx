@@ -432,8 +432,7 @@ pub struct PeerCred {
 /// in, the trailing metadata out, plus a typed slot for
 /// kernel-attested [`PeerCred`] when the transport
 /// supplies one. The repair for tonic's
-/// `Request<T>`/`Response<T>` wrapper noise (docs/dx-scope.md
-/// § P2): generated handlers take the message directly
+/// `Request<T>`/`Response<T>` wrapper noise: generated handlers take the message directly
 /// plus `&mut CallContext`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CallContext {

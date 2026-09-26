@@ -314,7 +314,7 @@ round-trip + the new dynamic-table integration test both green.
   ~1-2 M execs each on the smoke pass, zero crashes.
 
 ### Deferred to v1.x
-- Cross-OS `compare_h3` publish + `PERFORMANCE.md` — the
+- Cross-OS `compare_h3` publish — the
   ecosystem's `h3` crate is async-runtime-bound, not codec-only;
   the apples-to-apples bench needs an extracted codec layer
   (matches L1 / L2 / L3 / L4 deferral charter).

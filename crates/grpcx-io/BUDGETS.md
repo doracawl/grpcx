@@ -80,7 +80,7 @@ through both backends at N = 8 / 64 / 256. Perf gate
 stays under budget.
 
 **First real numbers** (lx64 = Intel i7-10700K @ 3.80 GHz, Debian 13
-kernel 6.12.74, 16 logical CPUs, 62 GB RAM — see [PERFORMANCE.md]):
+kernel 6.12.74, 16 logical CPUs, 62 GB RAM):
 
 | N | `Ring` (uring) median | `Poll` (epoll via mio) median | Ratio (lower is better) |
 |---|---|---|---|
@@ -90,7 +90,6 @@ kernel 6.12.74, 16 logical CPUs, 62 GB RAM — see [PERFORMANCE.md]):
 
 v0.4 trigger (`Ring` p95 ≤ `Poll` p95 at N ≥ 256) **satisfied**.
 
-[PERFORMANCE.md]: ../../PERFORMANCE.md
 
 ## Path taxonomy
 
@@ -145,8 +144,7 @@ v0.4 trigger (`Ring` p95 ≤ `Poll` p95 at N ≥ 256) **satisfied**.
 
 ## Memory budgets (MEM tier)
 
-Project priority order is **perf > stability > mem > binsize** (per
-[ARCHITECTURE.md § Priorities](../../ARCHITECTURE.md#priorities-project-wide)).
+Project priority order is **perf > stability > mem > binsize** (per).
 `MEM` is a first-class budget: every crate states static struct sizes
 and per-instance heap footprint here. v0.9 lands the methodology;
 v0.10 fills the numbers via `dhat` + `mem::size_of` static asserts.

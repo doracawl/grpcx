@@ -1,0 +1,10 @@
+# Vector 9.2 — Minimal END with status.
+# Stream 1, no trailers, OK status (no HAS_METADATA flag).
+# Total: 16 bytes (header only, empty payload).
+
+01 00 00 00                     # stream_id = 1
+03                              # frame_type = END
+01                              # flags = END_STREAM
+00 00                           # metadata_count = 0
+00 00 00 00                     # payload_len = 0
+00 00 00 00                     # reserved

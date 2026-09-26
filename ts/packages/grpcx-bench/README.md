@@ -1,6 +1,6 @@
 # @grpcx/bench — T5.4 TS-side bench harness
 
-Drives the two TS + N-API gates from RFC § 8:
+Drives the two TS + N-API perf gates:
 
 | Gate                          | Median, 64-byte payload |
 | ----------------------------- | ---: |
@@ -39,7 +39,7 @@ CLI surface:
 Set `BENCH_TIMESTAMP=$(date +%s)` so the output file
 includes a monotonic timestamp.
 
-## Reference hardware (RFC § 8)
+## Reference hardware
 
 Linux 6.x, 8-core x86_64, `schedtool -F` realtime,
 `taskset` core-pinned. Other hardware shifts the

@@ -21,8 +21,7 @@ readme = "README.md"
 workspace = true
 
 [features]
-# io_uring completion-based path for transport-tcp-mux v2 (T4.2 of
-# the internal-RPC v1 plan, `_dev/IMPLEMENTATION-PLAN.md`). The
+# io_uring completion-based path for transport-tcp-mux v2. The
 # module compiles only on `cfg(target_os = "linux")` — enabling
 # this feature on a non-Linux target is a no-op so downstream
 # crates can keep their feature lists portable. macOS / FreeBSD
@@ -32,7 +31,7 @@ workspace = true
 iouring = []
 
 [dependencies]
-# Lower-layer grpcx-* only (dep direction rule, ARCHITECTURE.md).
+# Lower-layer grpcx-* only (dep direction rule).
 # grpcx-io is L1; grpcx-rt is L2. The reactor driver (block_on,
 # Waker integration) is wired against grpcx-io::Poll starting v0.2.
 grpcx-io = { path = "../grpcx-io" }

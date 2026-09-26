@@ -22,7 +22,7 @@ pub const PSEUDO_SERVICE: &[u8] = b":service";
 /// Pseudo-header `:method` (BEGIN).
 pub const PSEUDO_METHOD: &[u8] = b":method";
 /// Pseudo-header `:kind` (BEGIN). Value is a single byte
-/// per [`crate::wire_v2`] SPEC § 4.1.
+/// (see [`crate::wire_v2`]).
 pub const PSEUDO_KIND: &[u8] = b":kind";
 /// Pseudo-header `:status` (END / RESET). Value is a 4-B
 /// little-endian `StatusCode`.

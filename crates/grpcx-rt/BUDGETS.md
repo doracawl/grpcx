@@ -2,11 +2,10 @@
 
 Hot / warm / cold path budgets, enforced by `tests/perf_gate.rs` once
 backends land (perf_gate wiring deferred to v0.3+, see
-[../../docs/v2-scope.md](../../docs/v2-scope.md)). CI skips these with
+). CI skips these with
 `--skip _under_budget`; run locally on a quiet machine.
 
-Project priority order is **perf > stability > mem > binsize** (per
-[ARCHITECTURE.md § Priorities](../../ARCHITECTURE.md#priorities-project-wide)).
+Project priority order is **perf > stability > mem > binsize** (per).
 The competitor lane is `tokio` (`compare_tokio.rs`, lands v0.5).
 
 ## v0.1 status

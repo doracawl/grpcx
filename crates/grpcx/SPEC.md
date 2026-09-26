@@ -103,7 +103,7 @@ Numeric values per [grpc-status-codes][gsc]:
 | `DataLoss` | `DataLoss` | 15 |
 | `Unauthenticated` | `Unauthenticated` | 16 |
 
-## ALPN negotiation strategy (ROADMAP § L10 charter)
+## ALPN negotiation strategy
 
 ### Non-browser client + server
 
@@ -242,7 +242,7 @@ TCP link).
 - ~~HTTP/2 fallback transport~~ (charter revised
   2026-06-11: H/2 + h2c chartered as interop bridge;
   `grpcx/tcp-mux` chartered as the bare-TCP form. See
-  docs/dx-scope.md + the transport matrix.)
+  the transport matrix.)
 - Server reflection (`grpc.reflection.v1`).
 - `grpc-status-details-bin` structured status payload.
 - Compression (`gzip`, `deflate`, `snappy`).

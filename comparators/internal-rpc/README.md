@@ -1,10 +1,10 @@
 # internal-rpc-bench — T5.4 perf harness
 
-Exercises every gate in **RFC § 8** of the internal-RPC
+Exercises every perf gate of the internal-RPC
 v1 architecture. Bench-only crate; never imported by any
 runtime `grpcx-*` crate.
 
-## RFC § 8 gates (Linux 6.x reference)
+## Gates (Linux 6.x reference)
 
 | Gate                                         | Median, 64 B payload |
 | -------------------------------------------- | ---: |
@@ -55,7 +55,7 @@ it for human consumption). The JSON includes a hardware
 fingerprint header (`hostname`, `os`, `arch`,
 `cpu_count`, `cargo_profile`, optional `git_sha`).
 
-## Reference hardware (RFC § 8)
+## Reference hardware
 
 Linux 6.x, 8-core x86_64, `schedtool -F` realtime
 priority, `taskset` core-pinned. On other hardware the

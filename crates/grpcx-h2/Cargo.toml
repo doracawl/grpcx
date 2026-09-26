@@ -18,6 +18,6 @@ workspace = true
 
 [dependencies]
 # L3 only (TLS lands at the h2-over-TLS step; h2c needs
-# nothing). Dep-direction rule per ARCHITECTURE.md.
+# nothing). Dep-direction rule: lower-layer grpcx-* only.
 
 [dev-dependencies]

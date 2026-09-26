@@ -3,7 +3,7 @@ name = "grpcx-ws"
 # Literal, NOT `version.workspace = true`. L9 runs its own v0.x → v1.0
 # cadence; the workspace package version (1.1.0) tracks L1's released
 # surface. grpcx-ws joins the project-wide `v9.x` label only when
-# L9 closes. See ../../docs/v9-scope.md.
+# L9 closes.
 version = "1.1.0"
 edition = "2024"
 description = "RFC 6455 WebSocket framing + HTTP/1.1 upgrade handshake for the grpcx stack. No libc, no async, no IO — pure framing layer."
@@ -32,7 +32,7 @@ http1-syntax = { path = "../http1-syntax", version = "0.1.0" }
 sha1-rfc3174 = { path = "../sha1-rfc3174", version = "0.2.0" }
 
 # L9 itself carries no other runtime deps. The dep-
-# direction rule in ../../ARCHITECTURE.md still applies:
+# direction rule still applies:
 # lower-layer `grpcx-*` only; stones are exempt
 # (0-dep infrastructure).
 

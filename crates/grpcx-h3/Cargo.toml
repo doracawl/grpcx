@@ -3,7 +3,7 @@ name = "grpcx-h3"
 # Literal, NOT `version.workspace = true`. L5 runs its own v0.x → v1.0
 # cadence; the workspace package version (1.1.0) tracks L1's released
 # surface. grpcx-h3 joins the project-wide `v5.x` label only when
-# L5 closes. See ../../docs/v5-scope.md.
+# L5 closes.
 version = "1.8.0"
 edition = "2024"
 description = "HTTP/3 (RFC 9114) + QPACK (RFC 9204) on the grpcx stack. An h3 replacement. No libc, no mio, no tokio, no quinn, no h3."
@@ -20,7 +20,7 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
-# Lower-layer grpcx-* only (dep direction rule, ARCHITECTURE.md).
+# Lower-layer grpcx-* only (dep direction rule).
 # grpcx-io is L1; grpcx-rt is L2; grpcx-crypto is L3; grpcx-quic
 # is L4; grpcx-h3 is L5.
 grpcx-io = { path = "../grpcx-io" }

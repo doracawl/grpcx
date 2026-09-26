@@ -515,8 +515,7 @@ pub fn call_bidi(
 }
 
 // ============================================================
-// Connected channel (D5 — the tonic-shaped bootstrap:
-// docs/dx-scope.md).
+// Connected channel (D5 — the tonic-shaped bootstrap).
 // ============================================================
 
 /// A [`Channel`](crate::Channel) bundled with its

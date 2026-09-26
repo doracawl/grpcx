@@ -725,7 +725,7 @@ fn escape_rust_ident(name: &str) -> String {
 }
 
 // ============================================================
-// Service stubs (D2 of the DX pass — docs/dx-scope.md).
+// Service stubs (D2 of the DX pass).
 //
 // For each `service` the generated module gains:
 //   - `<Name>Client`: per-rpc typed fns over a `Channel` +

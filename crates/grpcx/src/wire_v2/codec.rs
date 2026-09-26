@@ -11,10 +11,10 @@
 use super::errors::WireError;
 use super::frame::{Flags, FrameType, HEADER_LEN, Header};
 
-/// Decode a fixed-size 16-byte header buffer (SPEC § 2).
+/// Decode a fixed-size 16-byte header buffer.
 ///
 /// The `reserved` field (bytes 12..16) is ignored per
-/// SPEC § 2.1's forward-compatibility clause.
+/// the forward-compatibility rule.
 #[inline]
 pub fn decode_header(bytes: &[u8; HEADER_LEN]) -> Result<Header, WireError> {
     let stream_id = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
@@ -48,7 +48,7 @@ pub fn decode_header_from_slice(bytes: &[u8]) -> Result<Header, WireError> {
 }
 
 /// Encode a header into a fixed-size 16-byte buffer.
-/// `reserved` is written as zero per SPEC § 2.1.
+/// `reserved` is written as zero
 #[inline]
 pub fn encode_header(h: &Header, out: &mut [u8; HEADER_LEN]) {
     out[0..4].copy_from_slice(&h.stream_id.to_le_bytes());

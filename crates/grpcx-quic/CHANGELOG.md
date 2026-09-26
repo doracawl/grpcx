@@ -445,7 +445,7 @@ numbers landed in `BUDGETS.md`, `compare_quinn` harness compiles.
 - `cargo llvm-cov -p grpcx-quic --summary-only
   --ignore-filename-regex '__fuzz_helpers\.rs'` reports **96.88 %
   lines, 98.91 % functions, 91.72 % regions** — over the 95 %
-  gate set in `docs/v4-scope.md`. (Workspace all-in with the
+  gate. (Workspace all-in with the
   fuzz-only driver included is 94.39 % lines; the exclusion is
   the explicit fallback the trigger doc allows for, since
   `__fuzz_helpers.rs` is exercised by the `fuzz/` subcrate, not
@@ -455,7 +455,7 @@ numbers landed in `BUDGETS.md`, `compare_quinn` harness compiles.
 - `BUDGETS.md` MEM + BINSIZE tables filled.
 
 ### Deferred to v1.x
-- Cross-OS `compare_quinn` publish + `PERFORMANCE.md` (same
+- Cross-OS `compare_quinn` publish (same
   charter as L1 / L2 / L3 perf pass — harness here, numbers later).
 - 24 h cumulative fuzz long-run.
 - Loss recovery + congestion control (RFC 9002).
@@ -529,7 +529,7 @@ and an L3 ↔ L4 end-to-end integration test carrying a real TLS 1.3
 ClientHello through a QUIC Initial packet round-trip.
 
 ### Partition reshuffle
-- `docs/v4-scope.md`'s v0.5 was "loss recovery + congestion
+- The planned v0.5 was "loss recovery + congestion
   control". That moves into a v1.x perf-pass slot. v0.5 instead
   retires the highest-risk integration (L4 ↔ L3 packet protection
   + handshake bytes) before the connection state machine in v0.6.
@@ -689,7 +689,7 @@ checkpoint stays digestible.
 
 L4 bootstrap — `grpcx-quic` crate skeleton, API trait design,
 design docs synced, following the same bootstrap pattern as L1 + L2 +
-L3 (no `DEPS_AUDIT` exception needed — L4 has no external runtime dep).
+L3 (no 0-dep exception needed — L4 has no external runtime dep).
 
 ### Added
 - `src/lib.rs` API skeleton — `Endpoint`, `Connecting`,

@@ -18,7 +18,7 @@ is frozen with `unimplemented!()` bodies — `import(&str)`,
 `Schema` / `Message` / `Field` / `Enum` types, `ImportError`
 enum. Implementation lands across v0.2-v0.7.
 
-## Scope (v8 final form, see [`docs/v8-scope.md`](../../docs/v8-scope.md))
+## Scope (v8 final form)
 
 - **Editions-2023-shaped kernel.** The in-memory model is the
   editions grammar; `syntax = "proto3"` (1.3, DX stage A) and
@@ -65,5 +65,4 @@ L10 grpcx           ☐
 
 L8 is a **language layer** — lexer / parser / semantic analyser
 over `.proto` source, plus a codegen target that emits L7 IDL
-Rust source. No syscalls, no IO, no async, no network. See
-[`../../docs/v8-scope.md`](../../docs/v8-scope.md).
+Rust source. No syscalls, no IO, no async, no network.

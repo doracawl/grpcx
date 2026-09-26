@@ -34,7 +34,7 @@ SemVer anchor.
   stable surface — same caveat as `grpcx-io`'s `__bench_helpers`.
 
 ### Deferred (post-v1.0)
-- `compare_tokio` cross-OS publish + `PERFORMANCE.md` consolidation
+- `compare_tokio` cross-OS publish + consolidation
   → v1.x perf pass (bench harness already in place; only the
   measurement publication is deferred).
 - `tests/perf_gate.rs` regression gate → v1.x perf pass.

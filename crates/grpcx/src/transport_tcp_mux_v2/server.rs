@@ -132,7 +132,7 @@ impl TcpMuxV2ServerConn {
             } else if e.name == PSEUDO_METHOD {
                 method = String::from_utf8_lossy(e.value).into_owned();
             } else if e.name == PSEUDO_KIND {
-                // SPEC § 4.1 — `:kind` is informational.
+                // `:kind` is informational.
             } else {
                 user_meta.headers.push((
                     String::from_utf8_lossy(e.name).into_owned(),
@@ -299,7 +299,7 @@ impl TcpMuxV2ServerConn {
 /// loop through the io_uring fast paths:
 ///
 /// 1. v1.1 `linux_iouring_v2` — SQPOLL + cqe event loop
-///    + linked-send pair (RFC `_dev/RFC-v1.1-iouring-sqpoll-server.md`).
+///    + linked-send pair.
 /// 2. v1   `linux_iouring`    — per-connection ring with
 ///    submit-and-wait per syscall (T4.2). Lives on as a
 ///    fallback while v1.1 hardens.

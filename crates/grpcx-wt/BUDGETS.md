@@ -1,8 +1,7 @@
 # `grpcx-wt` Performance Budgets
 
 Hot / warm / cold path budgets. Project priority order is
-**perf > stability > mem > binsize** (per
-[ARCHITECTURE.md § Priorities](../../ARCHITECTURE.md#priorities-project-wide)).
+**perf > stability > mem > binsize** (per).
 The competitor lane is `wtransport` (`compare_wt.rs`, perf
 numbers land v1.x alongside the broader bench publish wave).
 

@@ -74,7 +74,7 @@ field prefix now means what it says.
 ## [1.3.0] - 2026-06-11
 
 **proto3 frontend translation** — DX stage A
-(docs/dx-scope.md + the 2026-06-11 direction: keep the
+(the 2026-06-11 direction: keep the
 editions-2023 kernel, translate legacy syntaxes at the
 frontend; all three share one wire format, so the wire
 shim / codegen / L10 are untouched).
@@ -112,7 +112,7 @@ shim / codegen / L10 are untouched).
 ## [1.2.0] - 2026-06-10
 
 **`service` / `rpc` land in `Schema`** — D1 of the DX
-pass (docs/dx-scope.md). Previously parse-and-discarded.
+pass. Previously parse-and-discarded.
 
 ### Added
 - `Schema.services: Vec<ServiceDef>`; `ServiceDef { name,
@@ -146,9 +146,7 @@ pass (docs/dx-scope.md). Previously parse-and-discarded.
 
 **Stones consume — internal `Cursor` lifts out to the
 in-house `byte-cursor` stone**. Zero behavioural change;
-full test suite (127 unit + KAT tests) stays green. See
-`../../../stones/` and the `In-house stones` section of
-`../../DEPS_AUDIT.md`.
+full test suite (127 unit + KAT tests) stays green.
 
 ### Added
 - `[dependencies]` block adds one cross-workspace path dep:
@@ -235,7 +233,7 @@ numbers.
 - Fuzz harness (`__fuzz_helpers.rs` + `fuzz/` subcrate +
   smoke run).
 - `compare_prost` head-to-head harness + `prost` workspace
-  dev-dep + `DEPS_AUDIT.md` entry.
+  dev-dep.
 - `cargo llvm-cov` coverage measurement (≥ 95 %).
 - `map<K, V>` `ProtoCodec` codegen (currently emits
   `compile_error!` stub).

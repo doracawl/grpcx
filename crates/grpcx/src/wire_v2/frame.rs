@@ -4,10 +4,10 @@
 
 use super::errors::WireError;
 
-/// Fixed wire-format v2 header size in bytes (SPEC § 2).
+/// Fixed wire-format v2 header size in bytes.
 pub const HEADER_LEN: usize = 16;
 
-/// Frame type enum (SPEC § 4). Discriminant byte values
+/// Frame type enum. Discriminant byte values
 /// match the on-wire encoding.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +49,7 @@ impl FrameType {
     }
 }
 
-/// Flag bitset on the `flags` byte (SPEC § 2.2).
+/// Flag bitset on the `flags` byte.
 ///
 /// Bit 0 `END_STREAM`, bit 1 `HAS_METADATA`, bit 2
 /// `CONTINUATION`. Bits 3..7 reserved and ignored on
@@ -91,17 +91,17 @@ impl Flags {
 /// 16-byte fixed wire-format v2 frame header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
-    /// Connection-scoped stream identifier (SPEC § 3).
+    /// Connection-scoped stream identifier.
     pub stream_id: u32,
-    /// Frame type (SPEC § 4).
+    /// Frame type.
     pub frame_type: FrameType,
-    /// Per-frame flag bits (SPEC § 2.2).
+    /// Per-frame flag bits.
     pub flags: Flags,
     /// Number of metadata entries that follow at the
     /// start of the payload. Zero if `HAS_METADATA`
     /// flag is clear.
     pub metadata_count: u16,
     /// Length of the payload (metadata block +
-    /// optional message bytes) in bytes (SPEC § 2.1).
+    /// optional message bytes) in bytes.
     pub payload_len: u32,
 }

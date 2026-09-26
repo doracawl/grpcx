@@ -1,9 +1,8 @@
 //! Wire-format v2 codec error type.
 //!
-//! Every error variant maps to a specific clause of
-//! `_dev/SPEC-wire-v2.md`. Receivers translate a
-//! `WireError` into either a stream-level RESET or a
-//! connection-level Internal RESET per SPEC § 7.
+//! Receivers translate a `WireError` into either a
+//! stream-level RESET or a connection-level Internal
+//! RESET.
 
 /// Failure surface for `decode_*` / `encode_*` calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,11 +18,11 @@ pub enum WireError {
         have: usize,
     },
 
-    /// `frame_type` byte outside `0x01..=0x06` (SPEC § 4).
+    /// `frame_type` byte outside `0x01..=0x06`.
     UnknownFrameType(u8),
 
     /// Metadata entry `name_len` is zero or exceeds
-    /// `NAME_LEN_MAX` (SPEC § 5).
+    /// `NAME_LEN_MAX`.
     InvalidMetadataNameLen(u16),
 
     /// Metadata block claims more bytes than the payload

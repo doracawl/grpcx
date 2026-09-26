@@ -11,14 +11,13 @@
 //! 3. `Err((stream, RpcError))` — caller falls back to the
 //!    T4.1 blocking serve via `super::server::serve_one`.
 //!
-//! Per RFC `_dev/RFC-v1.1-iouring-sqpoll-server.md`. Target
-//! gate: median tcp-mux v2 unary RTT < 8 µs on lx64
+//! Target gate: median tcp-mux v2 unary RTT < 8 µs on lx64
 //! (Linux 6.x x86_64).
 //!
 //! Hot-path design:
 //!
 //! - **Single recv in flight per connection** (no
-//!   multishot, no BUF_RING — option A of RFC § 3.4).
+//!   multishot, no BUF_RING).
 //!   Simple memory model: kernel writes into the per-
 //!   connection rolling buffer's tail region; userspace
 //!   drains the CQE, parses any complete frames, then

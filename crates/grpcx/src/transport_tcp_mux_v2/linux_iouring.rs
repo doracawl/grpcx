@@ -1,5 +1,5 @@
 //! Linux io_uring fast path for the wire-v2 tcp-mux
-//! server (T4.2 of `_dev/IMPLEMENTATION-PLAN.md`).
+//! server.
 //!
 //! Drop-in replacement for [`super::server::TcpMuxV2ServerConn::serve`]
 //! that routes the same frame state machine through
@@ -295,7 +295,7 @@ fn handle_begin(
         } else if e.name == PSEUDO_METHOD {
             method = String::from_utf8_lossy(e.value).into_owned();
         } else if e.name == PSEUDO_KIND {
-            // SPEC § 4.1 — `:kind` is informational.
+            // `:kind` is informational.
         } else {
             user_meta.headers.push((
                 String::from_utf8_lossy(e.name).into_owned(),

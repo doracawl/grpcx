@@ -46,9 +46,8 @@ The L3 series ships **two forms** of this crate:
 | **Final self-implementation** — constant-time, hand-rolled | post external-review window | Future — re-opens once external review is reachable. |
 
 The wrapper's API is designed **as if** the self-impl were already
-here. When the swap happens, callers (L4+) need zero changes. See
-[`DEPS_AUDIT.md`](../../DEPS_AUDIT.md) for the time-bounded
-zero-external-dep exception that scopes `rustls` here.
+here. When the swap happens, callers (L4+) need zero changes. `rustls` is scoped here as a
+time-bounded zero-external-dep exception.
 
 ## When to reach for this vs `rustls`
 
@@ -58,17 +57,7 @@ layer is in-house and the priority order is **performance > stability
 > memory > binary size**. Not drop-in `rustls`-compatible; a
 deliberately-narrower API surface that the future self-impl will keep.
 
-## Design philosophy
-
-Part of the larger [grpcx](../../README.md) project. Read in order:
-
-1. [ARCHITECTURE.md](../../ARCHITECTURE.md) — stones / cement / layer
-   discipline / priority axes
-2. [DEPS_AUDIT.md](../../DEPS_AUDIT.md) — why every layer is rewritten
-   (and the L3 wrapper exception)
-3. [ROADMAP.md](../../ROADMAP.md) — L1 → L10 with per-layer triggers
-4. [docs/v3-scope.md](../../docs/v3-scope.md) — L3 scope + 11 work
-   units + checkpoints + per-checkpoint design notes
+Part of the larger [grpcx](../../README.md) project.
 
 ## License
 

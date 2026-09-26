@@ -12,7 +12,7 @@
 //!
 //! The SPSC ringbuf data plane (T3.2) layers on top.
 //! v1 supports Linux + Darwin + FreeBSD; Windows is out
-//! of scope per `_dev/RFC-internal-rpc-arch.md` § 3.6.
+//! of scope.
 
 pub mod connection;
 pub mod region;

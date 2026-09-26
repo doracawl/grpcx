@@ -3,7 +3,7 @@ name = "grpcx-pb"
 # Literal, NOT `version.workspace = true`. L8 runs its own v0.x → v1.0
 # cadence; the workspace package version (1.1.0) tracks L1's released
 # surface. grpcx-pb joins the project-wide `v8.x` label only when
-# L8 closes. See ../../docs/v8-scope.md.
+# L8 closes.
 version = "1.5.0"
 edition = "2024"
 description = "`.proto` editions 2023+ importer for the grpcx stack. Translates `.proto` schemas into L7 IDL + ships a runtime wire-format shim. No libc, no serde, no prost, no protoc."
@@ -26,7 +26,7 @@ workspace = true
 byte-cursor = { path = "../byte-cursor", version = "0.1.1" }
 
 # L8 itself has no other runtime deps. The dep-direction
-# rule in ../../ARCHITECTURE.md still applies: lower-layer
+# rule still applies: lower-layer
 # `grpcx-*` only; stones are exempt (0-dep infrastructure).
 
 [dev-dependencies]

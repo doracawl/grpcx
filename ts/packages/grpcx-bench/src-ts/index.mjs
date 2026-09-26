@@ -1,4 +1,4 @@
-// T5.4 TS-side bench harness — RFC § 8 gates for the
+// T5.4 TS-side bench harness — perf gates for the
 // TS + N-API surface.
 //
 // Spawns the matching Rust example server

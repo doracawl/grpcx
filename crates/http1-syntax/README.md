@@ -6,7 +6,7 @@
 
 RFC 7230 HTTP/1.1 syntax primitives — pure Rust,
 **zero external deps** (only `byte-cursor` from the same
-`stones/` workspace), `no_std + alloc`.
+workspace), `no_std + alloc`.
 
 ## Spec
 
@@ -71,11 +71,7 @@ assert_eq!(token, b"permessage-deflate");
 The `grpcx-ws` WebSocket layer hand-rolled this twice
 (`handshake.rs` for the upgrade-request headers,
 `extensions.rs` for `Sec-WebSocket-Extensions` parsing).
-Per the
-[stone / steel / cement methodology][methodology],
-"written ≥ 2 times" triggers extraction.
-
-[methodology]: ../../../grpcx/ARCHITECTURE.md
+"Written ≥ 2 times" triggers extraction.
 
 `http1-syntax` collects the small, spec-anchored bits any
 HTTP/1.1 parser needs without claiming to be a full

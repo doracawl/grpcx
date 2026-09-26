@@ -89,5 +89,5 @@ jobs:
             echo ""
           fi
 
-          echo "After running, copy criterion stdout into PERFORMANCE.md +"
+          echo "After running, copy criterion stdout into the"
           echo "BUDGETS.md observed-column rows, plus a one-line commit note."

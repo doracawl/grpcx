@@ -1,4 +1,4 @@
-//! Wire-format v2 metadata block (SPEC § 5).
+//! Wire-format v2 metadata block.
 //!
 //! Layout per entry:
 //! `| name_len u16 LE | value_len u32 LE | name bytes | value bytes |`
@@ -13,7 +13,7 @@ use super::errors::WireError;
 /// Per-entry fixed header size: `name_len u16 + value_len u32`.
 const ENTRY_HEADER_LEN: usize = 6;
 
-/// Maximum allowed `name_len` value per SPEC § 5.
+/// Maximum allowed `name_len` value
 /// Receivers reject 0 or > `NAME_LEN_MAX` as a protocol
 /// error.
 pub const NAME_LEN_MAX: u16 = 1024;

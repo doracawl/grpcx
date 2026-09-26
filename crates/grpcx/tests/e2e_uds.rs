@@ -1,8 +1,7 @@
 //! End-to-end tests for `transport-uds` — wire format v2
 //! over AF_UNIX. Covers the four RPC kinds, peer
 //! credential surfacing, application Status errors, and
-//! the stale-socket reclaim recipe documented in RFC §
-//! 4.3.
+//! the stale-socket reclaim recipe.
 
 #![cfg(feature = "transport-uds")]
 
@@ -368,7 +367,7 @@ fn request_header_visible_to_handler() {
 }
 
 // ============================================================
-// 8) Stale socket reclaim recipe (RFC § 4.3)
+// 8) Stale socket reclaim recipe
 // ============================================================
 
 #[test]
@@ -382,7 +381,7 @@ fn bind_fails_on_residual_socket_then_reclaim_works() {
     assert!(path.exists(), "socket file should persist after drop");
 
     // Round 2 — `listen_uds` MUST fail on the residual
-    // file per RFC § 4.3.
+    // file.
     let server = Server::new();
     let stop = AtomicBool::new(false);
     let err = server
@@ -410,7 +409,7 @@ fn bind_fails_on_residual_socket_then_reclaim_works() {
     shutdown(stop, h, &path);
 }
 
-/// The reclaim recipe documented in RFC § 4.3 — probe
+/// The reclaim recipe — probe
 /// the path with a connect; if connection fails the
 /// file is dead and safe to unlink. Reproduced verbatim
 /// in the test so this asserts the documented snippet

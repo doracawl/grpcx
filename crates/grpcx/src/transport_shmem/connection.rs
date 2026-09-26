@@ -24,7 +24,7 @@ use crate::{Metadata, Method, PeerCred, RpcChannel, RpcError, Status, StatusCode
 /// receive buffer.
 const INITIAL_RECV_BUF: usize = SLOT_STRIDE;
 
-/// Pseudo-headers (SPEC § 4.1 / § 4.3).
+/// Pseudo-headers.
 const PSEUDO_SERVICE: &[u8] = b":service";
 const PSEUDO_METHOD: &[u8] = b":method";
 const PSEUDO_KIND: &[u8] = b":kind";
