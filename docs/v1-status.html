@@ -1190,7 +1190,6 @@
 
 <blockquote>
   <strong>核心 rule(<code>perf-decomposition-vs-polish</code> §0)</strong>:任何 perf attack 连续 2 轮 polish 没动针 → 立刻停。下一行不允许是"再 polish"或"declare ceiling",必须是"decomposition"。
-  <span class="src">— global methodology file imported into ~/.claude-shared/CLAUDE.md</span>
 </blockquote>
 
 <div class="fig">
@@ -1692,7 +1691,7 @@
         Phase A 排第 1 的 <code>_handle.onread</code> JS-level override Phase B 实测在 Node v26.3.1 上 wedge 连接
         (API signature 改为 side-channel <code>streamBaseState</code>),
         documented refutation in-source。
-        <code>[[perf-decomposition-vs-polish]]</code> §2 "measurement is the judge" 实例。
+        <code>perf-decomposition-vs-polish</code> §2 "measurement is the judge" 实例。
       </td>
     </tr>
     <tr>
@@ -1934,8 +1933,7 @@
 <!-- ============================================================ -->
 <h2>8. Methodology 应用案例(完整翻盘表)</h2>
 <p>
-  全局规则册 <code>~/.claude-shared/global/methodology/perf-decomposition-vs-polish.md</code>
-  (源头 <code>spg/docs/PERF_METHODOLOGY_VS_FOSS.md</code>)在 v1.5 起强制应用。Phase A→B 完整 dance 跑过 5 次 + 1 次 refuted-by-measurement:
+  perf-decomposition-vs-polish 方法论(源头 <code>spg/docs/PERF_METHODOLOGY_VS_FOSS.md</code>)在 v1.5 起强制应用。Phase A→B 完整 dance 跑过 5 次 + 1 次 refuted-by-measurement:
 </p>
 <table>
   <thead>
@@ -2015,23 +2013,6 @@
   <li>Per-crate semver bump + 公开 publish(grpcx 0.25.0 → 0.26.0 等)</li>
   <li>Push 到上游 crates.io / npmjs(目前在 public GitHub 但未发包)</li>
   <li>Sister crates(grpcx-{quic,h3,h2,ws,wt,...})也接入 wire v2 / 加 perf workstream — 完整 v1.x 应该把这些扫一遍</li>
-</ul>
-
-<!-- ============================================================ -->
-<h2>11. 全局规则文件</h2>
-<p>
-  <code>~/.claude-shared/global/methodology/perf-decomposition-vs-polish.md</code> —
-  v1.5 起每个 perf batch 必读。
-  跟原文 <code>spg/docs/PERF_METHODOLOGY_VS_FOSS.md</code> 同源,但本文是可执行规则版(7 节,~280 行):
-</p>
-<ul>
-  <li>§0 核心 rule(2 轮 polish 没动针就停)</li>
-  <li>§1 自欺触发词清单(13 条;本会话多次 abort 自己 catch)</li>
-  <li>§2 两步 dance(Decomposition + Attack)</li>
-  <li>§3 工作流(Round 1-2 polish → Round 3 SWITCH → Round 4+ 重新 decompose)</li>
-  <li>§4 atomic op 成本参考表(Apple Silicon + Linux x86_64)</li>
-  <li>§5 decomposition doc 模板</li>
-  <li>§6 FAQ + §7 实证(包括 luna v2-* polish disaster)</li>
 </ul>
 
 <!-- ============================================================ -->

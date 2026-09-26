@@ -142,7 +142,7 @@ online: each side emits payloads via `Session::send_datagram`
 (wrapping L5 1.2.0's `send_h3_datagram`); the peer's
 `Session::poll` drains inbound H/3 datagrams and routes by
 session id. Requires `grpcx-quic` 1.2.0 + `grpcx-h3` 1.2.0
-(layer-up minors bundled per [[layer-up-patches]]). See
+(layer-up minors bundled). See
 [../../REFACTOR-v6-v0.5-datagrams.md](../../REFACTOR-v6-v0.5-datagrams.md).
 
 ### Added
