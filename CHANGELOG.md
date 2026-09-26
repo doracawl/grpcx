@@ -154,7 +154,7 @@ pipelines or the v2 wire pipelines transparently.
   the cfg level — no-op on non-Linux) — io_uring per-connection
   fast path for the `transport-tcp-mux v2` server. v1 wiring uses
   submit-and-wait per syscall; benched on Linux 6.12 it currently
-  *loses* to the T4.1 blocking serve (folds into the v1.1 perf
+  *loses* to the blocking serve path (folds into the v1.1 perf
   workstream that upgrades to SQPOLL + multishot recv + linked-
   send pair).
 - **`wire_v2` module** — frame codec for the v2 transports.
@@ -201,10 +201,10 @@ pipelines or the v2 wire pipelines transparently.
   cqe-driven event loop + single-SEND-per-frame
   (replaces v1's `submit + submit_and_wait` per syscall
   shape). Fallback chain on setup failure: v1.1 SQPOLL →
-  v1 plain ring → T4.1 blocking. Measured tcpmux-rtt on
+  v1 plain ring → blocking serve. Measured tcpmux-rtt on
   lx64 (kernel 6.12, Debian 13) at **11.59 µs median**
   (10 000 samples × 3 runs warm), 1.15× faster than
-  T4.1 blocking and 1.64× faster than v1 iouring.
+  the blocking serve and 1.64× faster than v1 iouring.
 - **`transport-tcp-mux v2` Linux client — v1.1.1
   symmetric io_uring** (same feature gate). New
   `transport_tcp_mux_v2::linux_iouring_client` module
@@ -223,7 +223,7 @@ pipelines or the v2 wire pipelines transparently.
   Linux runs through the symmetric path automatically.
   Measured tcpmux-rtt on lx64 at **9.04 µs median**
   across 3 × 10 000-sample runs (8.99 / 9.04 / 9.20 µs;
-  min 8.66 µs), 1.49× faster than T4.1 blocking and
+  min 8.66 µs), 1.49× faster than the blocking serve and
   1.28× faster than v1.1 server-only.
 - **`transport-tcp-mux v2` Linux — v1.2 send buffer
   pool** (same feature gate). Both ends drop the
@@ -286,11 +286,11 @@ pipelines or the v2 wire pipelines transparently.
 
 ### Notes (perf gates)
 
-T5.4 bench harness (`comparators/internal-rpc/` + matching TS
+The bench harness (`comparators/internal-rpc/` + matching TS
 driver at `ts/packages/grpcx-bench/`) measured all nine
 gates on the Linux reference box. 5 of 9 are 1.1×–1.7× over the
 threshold; shmem throughput is 54× under; the opt-in io_uring path
-is 1.4× *slower* than the T4.1 blocking serve. Two single-lever
+is 1.4× *slower* than the blocking serve path. Two single-lever
 tuning attempts (buffered streaming FrameReader, skip-zero-init on
 the metadata buffer) were measured and reverted — neither moved
 the numbers. The gap is **structural**, not a tuning miss. v1
@@ -611,7 +611,7 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
 
 ### Added
 - `codegen_ts(&Schema) -> String` — TypeScript backend emitter for
-  the protobuf schema (T1.2). Emits
+  the protobuf schema. Emits
   self-contained `.ts` source with `@grpcx/core` / `@grpcx/native`
   imports, message interfaces, descriptor tables, enum
   declarations, a `class XxxClient` covering all four RPC kinds
@@ -813,12 +813,13 @@ Zero-copy binary IDL — own wire format, no runtime dependencies.
 
 ---
 
-## grpcx-rt — Unreleased (internal-RPC v1 / T4.2 io_uring)
+## grpcx-rt — Unreleased (internal-RPC v1 / io_uring fast path)
 
 ### Added
 - `iouring` feature (Linux-only at the `cfg(target_os = "linux")`
   level — no-op on non-Linux) — runtime-level wrappers around the
-  `grpcx-io` Linux io_uring primitives extended in T4.2.
+  `grpcx-io` Linux io_uring primitives extended for the tcp-mux
+  io_uring fast path.
   - `UringRing::new(entries)` / `UringRing::new_sqpoll(entries,
     cpu, idle_ms)` — owning ring handle with SQPOLL-aware submit
     dispatch.
@@ -880,7 +881,7 @@ Async runtime, channels, and timers — own scheduler, no `tokio`.
 
 ---
 
-## grpcx-io — Unreleased (internal-RPC v1 / T4.2 io_uring)
+## grpcx-io — Unreleased (internal-RPC v1 / io_uring fast path)
 
 ### Added (Linux io_uring primitive extensions)
 - `Ring::new_sqpoll(entries, cpu, idle_ms)` — SQPOLL +

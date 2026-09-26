@@ -2,7 +2,7 @@
 // `FieldDescriptor[]` table. v1 subset — scalar fields
 // (string / bytes / int32 / uint32 / int64 / uint64 /
 // bool) only. Float / double / fixed* / sint* / nested
-// messages / maps / enums / repeated remain T2.2.x
+// messages / maps / enums / repeated remain
 // follow-ups.
 
 #pragma once

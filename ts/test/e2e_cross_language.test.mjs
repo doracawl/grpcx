@@ -1,4 +1,4 @@
-// T5.3 — Cross-language e2e.
+// Cross-language e2e.
 //
 // TS clients via `@grpcx/transport-{uds,shmem,tcp-mux}`
 // against the three Rust example servers
@@ -6,7 +6,7 @@
 // `tcp_mux_v2_test_server`). 4 RPC kinds × 3 transports
 // = 12 cross-language RPCs.
 //
-// Mirrors the T5.2 Rust-only test
+// Mirrors the Rust-only test
 // (`crates/grpcx/tests/e2e_three_transports.rs`) but
 // from the TS side: same service shape (`ts_e2e.Echo`,
 // methods `echo_unary` / `fanout_3` / `concat` /

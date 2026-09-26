@@ -1,9 +1,9 @@
-//! io_uring perf smoke for `transport-tcp-mux v2` (T4.2
-//! gate 1: median loopback RTT < 8 µs on
+//! io_uring perf smoke for `transport-tcp-mux v2` (io_uring
+//! fast-path gate: median loopback RTT < 8 µs on
 //! reference hardware).
 //!
 //! Linux-only and `#[ignore]` by default — the perf gate
-//! is a T5.4 bench-harness concern, not part of the
+//! is a bench-harness concern, not part of the
 //! `cargo test --workspace` floor. Run explicitly with:
 //!
 //!     cargo test -p grpcx --features transport-tcp-mux-iouring \
@@ -45,7 +45,7 @@ impl Service for EchoSvc {
 }
 
 #[test]
-#[ignore = "perf smoke — gated by T5.4 bench harness; run --ignored"]
+#[ignore = "perf smoke — gated by the bench harness; run --ignored"]
 fn unary_rtt_median_under_8us() {
     let addr = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral");
@@ -95,8 +95,8 @@ fn unary_rtt_median_under_8us() {
         median_ns as f64 / 1_000.0,
         samples[(n * 99) / 100]
     );
-    // The 8-µs bar is the gate ceiling; the T5.4 bench
-    // harness will gate it. Assert a generous 50-µs
+    // The 8-µs bar is the gate ceiling; the bench
+    // harness gates it. Assert a generous 50-µs
     // soft bar here so the test catches a regression
     // by 10×+ without churning on small variations.
     assert!(median_ns < 50_000, "median RTT {} ns > 50 µs", median_ns);

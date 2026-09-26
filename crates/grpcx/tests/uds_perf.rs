@@ -10,7 +10,7 @@
 //! RTT on reference hardware (Linux 6.x, 8-core x86_64,
 //! `taskset`-pinned). This file is a sanity smoke, not
 //! the gating bench — the criterion-based gating bench
-//! lives under T5.4 (`comparators/internal-rpc/`).
+//! lives in `comparators/internal-rpc/`.
 
 #![cfg(feature = "transport-uds")]
 

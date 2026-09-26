@@ -1,4 +1,4 @@
-# @grpcx/bench — T5.4 TS-side bench harness
+# @grpcx/bench — TS-side bench harness
 
 Drives the two TS + N-API perf gates:
 

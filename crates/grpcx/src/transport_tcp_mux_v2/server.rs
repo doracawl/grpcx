@@ -301,9 +301,9 @@ impl TcpMuxV2ServerConn {
 /// 1. v1.1 `linux_iouring_v2` — SQPOLL + cqe event loop
 ///    + linked-send pair.
 /// 2. v1   `linux_iouring`    — per-connection ring with
-///    submit-and-wait per syscall (T4.2). Lives on as a
+///    submit-and-wait per syscall. Lives on as a
 ///    fallback while v1.1 hardens.
-/// 3. T4.1 blocking accept-thread path.
+/// 3. Blocking accept-thread path.
 ///
 /// Each falls back to the next on setup failure (kernel
 /// too old, EPERM, seccomp). Non-Linux / feature-off

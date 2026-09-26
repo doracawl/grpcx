@@ -1,6 +1,6 @@
-//! io_uring basic-functionality smoke test (T4.2 gate 2).
+//! io_uring basic-functionality smoke test for the tcp-mux io_uring fast path.
 //!
-//! Exercises every primitive added in T4.2: SQPOLL +
+//! Exercises every primitive of the io_uring fast path: SQPOLL +
 //! SQ_AFF set-up (with a fallback to the non-SQPOLL ring
 //! when the kernel refuses), `IORING_REGISTER_FILES`,
 //! fixed-file send, multishot recv (`IORING_OP_RECV` +
@@ -44,7 +44,7 @@ fn ring_new_then_nop_roundtrip() {
 /// returned ring reports `has_sqpoll() == true` and a
 /// NOP submit drives the kernel polling thread. If the
 /// kernel refuses (`EPERM` / `BackendUnavailable`),
-/// skip — the rest of T4.2 still works without SQPOLL.
+/// skip — the rest of the io_uring path still works without SQPOLL.
 #[test]
 fn ring_new_sqpoll_then_nop() {
     match UringRing::new_sqpoll(8, /* cpu = */ 0, /* idle_ms = */ 100) {

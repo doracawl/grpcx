@@ -545,7 +545,7 @@ impl TcpMuxV2Connection {
 
 // ============================================================
 // RpcChannel trait impl — lets `TcpMuxV2Connection` flow
-// through cross-transport client codegen (T1.2).
+// through cross-transport client codegen.
 // ============================================================
 
 impl RpcChannel for TcpMuxV2Connection {

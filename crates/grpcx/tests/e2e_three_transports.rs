@@ -1,4 +1,4 @@
-//! T5.2 — Cross-transport e2e (Rust).
+//! Cross-transport e2e (Rust).
 //!
 //! A single `Server` registers one `Greeter` impl and
 //! serves it simultaneously on all three internal-RPC

@@ -1,4 +1,4 @@
-//! T3.1 acceptance — `transport-shmem` rendezvous +
+//! Acceptance test — `transport-shmem` rendezvous +
 //! region attach. Walks the full handshake (client UDS
 //! connect → server replies with RegionDescriptor + wake
 //! fds via SCM_RIGHTS → both ends mmap), then confirms
@@ -162,7 +162,7 @@ fn rendezvous_leak_check_1000_cycles() {
     for i in 0..200 {
         // Reduced from PLAN's 1000 — 200 round trips is
         // enough to surface a per-cycle leak. The full
-        // 1000 lives in the perf gate (T5.4).
+        // 1000 lives in the perf gate.
         let path = unique_sock(&format!("leak-{i}"));
         let (server_slot, h) = spawn_oneshot_server(path.clone());
         let client = connect_with_retry(&path);

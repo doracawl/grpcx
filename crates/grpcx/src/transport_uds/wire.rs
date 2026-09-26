@@ -15,7 +15,7 @@
 //! The server side wraps the same primitives behind the
 //! `grpcx-rt` reactor.
 //!
-//! T5.4 v2 note: an experimental buffered streaming
+//! Note: an experimental buffered streaming
 //! reader (`wire_v2::streaming::FrameReader`) was tried
 //! to replace the two-syscall read_exact-header-then-
 //! payload pattern with one buffered `read(2)` per

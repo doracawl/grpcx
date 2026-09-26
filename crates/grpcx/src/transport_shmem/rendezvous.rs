@@ -3,7 +3,7 @@
 //! [`RegionDescriptor`] (region name + dimensions) plus
 //! two wake fds via `SCM_RIGHTS`.
 //!
-//! Wire shape is intentionally minimal for T3.1:
+//! Wire shape is intentionally minimal:
 //! - Client sends a 4-byte ASCII magic `"GXR1"` then
 //!   nothing else.
 //! - Server replies with a 24-byte fixed payload
@@ -12,8 +12,8 @@
 //!   2 fds via `SCM_RIGHTS`.
 //!
 //! Switching this to v2 wire frames (per PLAN § 3.2) is
-//! a T3.x cleanup once we wire the shmem data plane —
-//! T3.1's job is to prove fd-passing + region attach.
+//! a later cleanup — the rendezvous only has to prove
+//! fd-passing + region attach.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -296,11 +296,11 @@ pub fn accept_rendezvous(
     send_with_fds(stream.as_raw_fd(), &reply, &send_fds)?;
 
     // The shm name leaks in the kernel registry —
-    // intentionally, for T3.1. The region itself is
+    // intentionally, for now. The region itself is
     // reclaimed when both sides drop their fds (POSIX
     // semantics); the name table entry persists until
-    // process exit unless `shm_unlink`'d. T3.2 will add
-    // a client-ack handshake before unlinking.
+    // process exit unless `shm_unlink`'d. A client-ack handshake before
+    // unlinking is still to come.
     let _ = region_name;
 
     Ok(ServerSideRegion {

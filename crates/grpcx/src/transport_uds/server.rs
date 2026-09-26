@@ -132,7 +132,7 @@ impl UdsServerConn {
                 // Receivers MAY validate the
                 // kind byte against the codegen schema.
                 // v1 accepts any 0..=4; codegen-tied
-                // validation is a T1.2 surface.
+                // validation belongs to the codegen layer.
             } else {
                 user_meta.headers.push((
                     String::from_utf8_lossy(e.name).into_owned(),

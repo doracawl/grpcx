@@ -2,7 +2,7 @@
   "name": "@grpcx/workspace",
   "private": true,
   "version": "0.0.0",
-  "description": "grpcx TypeScript packages (T2.2 internal-RPC v2 stack)",
+  "description": "grpcx TypeScript packages (internal-RPC v2 stack)",
   "workspaces": [
     "packages/grpcx-core",
     "packages/grpcx-native",

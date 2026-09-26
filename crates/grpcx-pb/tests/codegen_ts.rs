@@ -5,8 +5,8 @@
 //! and assert the emitted source contains the expected
 //! TS fragments (interfaces, enums, classes, descriptor
 //! tables). Lexical-level checks only — full TypeScript
-//! semantic validation (`tsc --strict`) is deferred to
-//! T2.2 when the `@grpcx/core` / `@grpcx/native` packages
+//! semantic validation (`tsc --strict`) is deferred until
+//! the `@grpcx/core` / `@grpcx/native` packages
 //! ship and a TS toolchain is wired into CI.
 
 use grpcx_pb::{codegen_ts, import};

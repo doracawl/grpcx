@@ -113,9 +113,8 @@ impl ShmemConnection {
         &self.authority
     }
 
-    /// Kernel-attested peer credentials. T3.1 does not
-    /// surface peer cred yet for shmem; placeholder
-    /// returns `None`. Wiring lives in T3.2.x.
+    /// Kernel-attested peer credentials. Not surfaced yet
+    /// for shmem; placeholder returns `None`.
     pub fn peer_cred(&self) -> Option<&PeerCred> {
         None
     }

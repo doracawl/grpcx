@@ -1,4 +1,4 @@
-# internal-rpc-bench — T5.4 perf harness
+# internal-rpc-bench — perf harness
 
 Exercises every perf gate of the internal-RPC
 v1 architecture. Bench-only crate; never imported by any

@@ -1,4 +1,4 @@
-//! T5.4 — bench harness for the internal-RPC v1 stack.
+//! Bench harness for the internal-RPC v1 stack.
 //!
 //! Drives every internal-RPC v1 gate and emits a JSON result file under `results/`. See `README.md` for
 //! the CLI surface + reference-hardware contract.
@@ -183,7 +183,7 @@ fn pin_current_thread(cpu: usize) {
 
 fn print_help() {
     println!(
-        "internal-rpc-bench — T5.4 perf harness\n\n\
+        "internal-rpc-bench — perf harness\n\n\
          --gate <name>          all (default) | shmem-rtt-busy | shmem-rtt-park |\n\
                                 shmem-throughput | uds-rtt | tcpmux-rtt | codegen-1000m\n\
          --samples N            RTT samples after warm-up (default 10000)\n\

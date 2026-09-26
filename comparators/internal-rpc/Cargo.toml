@@ -3,7 +3,7 @@ name = "internal-rpc-bench"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "T5.4 bench harness — exercises every internal-RPC v1 perf gate (shmem RTT, shmem throughput, UDS RTT, tcp-mux-v2 RTT, grpcx-pb codegen) and emits a JSON result file with a hardware fingerprint. Bench-only; never a runtime dependency of any grpcx-* crate."
+description = "Internal-RPC bench harness — exercises every internal-RPC v1 perf gate (shmem RTT, shmem throughput, UDS RTT, tcp-mux-v2 RTT, grpcx-pb codegen) and emits a JSON result file with a hardware fingerprint. Bench-only; never a runtime dependency of any grpcx-* crate."
 license = "Apache-2.0 OR MIT"
 
 [lints]

@@ -180,7 +180,7 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
               Napi::Function::New(env, grpcx::pb::DecodeMessage,
                                   "decodeMessage"));
 
-  // transport-shmem (T3.3) — client-side primitives.
+  // transport-shmem — client-side primitives.
   exports.Set("connectShmem",
               Napi::Function::New(env, grpcx::shmem::ConnectShmem,
                                   "connectShmem"));

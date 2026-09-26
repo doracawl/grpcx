@@ -5,7 +5,7 @@
 //!
 //! Design:
 //! - All performance-critical work runs in `@grpcx/native`
-//!   (a N-API module that ships in T2.2). The emitted TS
+//!   (a N-API module). The emitted TS
 //!   is a thin shim: typed `interface`s for messages, a
 //!   `class XxxClient` whose methods call native
 //!   `encodeMessage` / `decodeMessage` + the underlying

@@ -1,4 +1,4 @@
-// T5.4 TS-side bench harness — perf gates for the
+// TS-side bench harness — perf gates for the
 // TS + N-API surface.
 //
 // Spawns the matching Rust example server
@@ -46,7 +46,7 @@ function parseArgs(argv) {
     else if (a === "--payload") out.payload = Number(argv[++i]);
     else if (a === "--output") out.output = argv[++i];
     else if (a === "-h" || a === "--help") {
-      console.log(`@grpcx/bench — T5.4 TS-side harness
+      console.log(`@grpcx/bench — TS-side harness
   --gate <name>     all (default) | shmem-rtt | uds-rtt
   --samples N       RTT samples after warm-up (default 10000)
   --payload N       echo body bytes (default 64)

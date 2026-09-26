@@ -25,7 +25,7 @@ workspace = true
 # module compiles only on `cfg(target_os = "linux")` — enabling
 # this feature on a non-Linux target is a no-op so downstream
 # crates can keep their feature lists portable. macOS / FreeBSD
-# callers stay on the T4.1 blocking path automatically. Off by
+# callers stay on the blocking I/O path automatically. Off by
 # default so the v1.0 surface (`Runtime` + `block_on`) keeps its
 # current cost profile; opt in with `--features iouring`.
 iouring = []

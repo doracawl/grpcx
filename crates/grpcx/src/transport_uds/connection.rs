@@ -450,7 +450,7 @@ impl UdsConnection {
 
 // ============================================================
 // RpcChannel trait impl — lets `UdsConnection` flow through
-// cross-transport client codegen (T1.2).
+// cross-transport client codegen.
 // ============================================================
 
 impl RpcChannel for UdsConnection {

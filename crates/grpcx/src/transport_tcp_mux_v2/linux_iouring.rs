@@ -17,14 +17,14 @@
 //! and the matching ops, but the v1 wiring uses the
 //! simpler submit-and-wait submission pattern so that a
 //! single misuse of multishot doesn't take the entire
-//! Linux fast path down. The bench-and-tune pass under
-//! T5.4 will turn on SQPOLL + per-thread rings once a
+//! Linux fast path down. The bench-and-tune pass will
+//! turn on SQPOLL + per-thread rings once a
 //! Linux runner is available.
 //!
 //! Gated on `cfg(all(target_os = "linux", feature =
 //! "transport-tcp-mux-iouring"))`; on non-Linux or
 //! without the feature the serve loop in `server.rs`
-//! handles the connection through the T4.1 blocking
+//! handles the connection through the blocking
 //! accept-thread path.
 
 #![cfg(all(target_os = "linux", feature = "transport-tcp-mux-iouring"))]
@@ -68,7 +68,7 @@ struct StreamState {
 /// - `Err((stream, err))` — the io_uring ring failed to
 ///   set up (kernel < 5.1, EPERM, seccomp ban). The
 ///   stream comes back to the caller so the blocking
-///   T4.1 path can take over without losing the
+///   accept-thread path can take over without losing the
 ///   connection.
 /// - `Ok(())` after a clean peer close, or after a
 ///   protocol violation handled by sending a RESET. The

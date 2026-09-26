@@ -9,7 +9,7 @@
 //! 2. `Ring::new` (plain ring, no SQPOLL — userspace pays
 //!    one syscall per submit, otherwise same loop shape).
 //! 3. `Err((stream, RpcError))` — caller falls back to the
-//!    T4.1 blocking serve via `super::server::serve_one`.
+//!    blocking serve via `super::server::serve_one`.
 //!
 //! Target gate: median tcp-mux v2 unary RTT < 8 µs on lx64
 //! (Linux 6.x x86_64).

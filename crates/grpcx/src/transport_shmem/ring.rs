@@ -16,7 +16,7 @@
 //! v1 limit: one frame per slot (no `CONTINUATION`).
 //! Frame payload ≤ `SLOT_STRIDE - HEADER_LEN`. Larger
 //! frames return `RingError::FrameTooLarge` —
-//! `CONTINUATION` lands in a T3.2.x perf push.
+//! `CONTINUATION` lands in a later perf push.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -408,7 +408,7 @@ pub struct ServerRings {
 }
 
 /// Wire-up rings from the negotiated `Region`. The
-/// region MUST be ≥ `MIN_REGION_BYTES` bytes; T3.1's
+/// region MUST be ≥ `MIN_REGION_BYTES` bytes; the
 /// rendezvous negotiates `slot_count * slot_stride`
 /// directly, so the data-plane caller is responsible
 /// for asking for enough.

@@ -15,7 +15,7 @@
 //   S2C_DATA_OFFSET   = 65792
 //   MIN_REGION_BYTES  = 131328
 //
-// Wire rendezvous (T3.1):
+// Wire rendezvous:
 //   client connects AF_UNIX path → writes "GXR1" magic
 //   server replies with 16-byte payload (region_len u64
 //   LE + slot_count u32 LE + slot_stride u32 LE) plus
