@@ -1,6 +1,7 @@
 [package]
 name = "grpcx-pb-derive"
 version = "0.1.0"
+publish = false
 edition = "2024"
 description = "proto! proc-macro for the grpcx stack — compiles .proto (editions 2023 / proto3) to typed Rust at compile time via grpcx-pb. No protoc, no build.rs, no OUT_DIR; errors carry proto-file line/col."
 license = "Apache-2.0 OR MIT"

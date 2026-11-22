@@ -5,6 +5,7 @@ name = "grpcx-idl"
 # surface. grpcx-idl joins the project-wide `v7.x` label only when
 # L7 closes.
 version = "1.0.0"
+publish = false
 edition = "2024"
 description = "grpcx's own IDL + zero-copy wire format. A rkyv / Cap'n Proto cost-class replacement. No libc, no serde, no rkyv, no capnp."
 license = "Apache-2.0 OR MIT"

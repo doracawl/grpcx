@@ -5,6 +5,7 @@ name = "grpcx-pb"
 # surface. grpcx-pb joins the project-wide `v8.x` label only when
 # L8 closes.
 version = "1.5.0"
+publish = false
 edition = "2024"
 description = "`.proto` editions 2023+ importer for the grpcx stack. Translates `.proto` schemas into L7 IDL + ships a runtime wire-format shim. No libc, no serde, no prost, no protoc."
 license = "Apache-2.0 OR MIT"

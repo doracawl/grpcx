@@ -5,6 +5,7 @@ name = "grpcx-quic"
 # surface. grpcx-quic joins the project-wide `v4.x` label only when
 # L4 closes.
 version = "1.9.1"
+publish = false
 edition = "2024"
 description = "QUIC v1 transport (RFC 9000 + 9001 + 9002) on the grpcx stack. A quinn replacement. No libc, no mio, no tokio, no quinn."
 license = "Apache-2.0 OR MIT"
