@@ -5,6 +5,7 @@ name = "grpcx"
 # surface. grpcx joins the project-wide `v10.x` label only when L10
 # closes.
 version = "0.25.0"
+publish = false
 edition = "2024"
 description = "gRPC core for the grpcx stack — service trait + client/server runtime over HTTP/3 (grpcx/h3), WebSocket (grpcx/ws-mux), cleartext HTTP/2 (h2c, the tonic/grpc-go interop bridge), and raw-TCP mux (grpcx/tcp-mux, bare-metal) transports. No tonic, no prost, no hyper."
 license = "Apache-2.0 OR MIT"

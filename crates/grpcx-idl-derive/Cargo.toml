@@ -1,6 +1,7 @@
 [package]
 name = "grpcx-idl-derive"
 version = "1.0.0"
+publish = false
 edition = "2024"
 description = "#[derive(GrpcxIdl)] proc-macro — auto-generates Archive/Serialize/Deserialize impls for user structs + enums, matching the grpcx-idl wire format."
 license = "Apache-2.0 OR MIT"

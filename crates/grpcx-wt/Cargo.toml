@@ -5,6 +5,7 @@ name = "grpcx-wt"
 # surface. grpcx-wt joins the project-wide `v6.x` label only when
 # L6 closes.
 version = "1.0.0"
+publish = false
 edition = "2024"
 description = "WebTransport over HTTP/3 (RFC 9220 + draft-ietf-webtrans-http3) on the grpcx stack. A wtransport replacement. No libc, no mio, no tokio, no quinn, no h3, no wtransport."
 license = "Apache-2.0 OR MIT"
