@@ -200,11 +200,18 @@ impl Connection {
             };
             parse_long_packet(packet, keys, largest)
         };
+        // RFC 9000 §12.2 / RFC 9001 §5.5: a packet that does not
+        // parse or decrypt is dropped; the datagram goes on
         let (long, frames) = match parsed {
             Ok(p) => p,
-            Err(Error::BadCrypto) => return Ok(()),
+            Err(Error::BadCrypto | Error::BadPacket) => return Ok(()),
             Err(e) => return Err(e),
         };
+        // RFC 9000 §8.1: a Handshake packet only the client
+        // could have sealed validates its address
+        if level == Level::Handshake {
+            self.guard.validated = true;
+        }
         let eliciting = frames.iter().any(|f| {
             !matches!(
                 f,

@@ -38,6 +38,7 @@ pub use cids::{LOCAL_CID_LEN, random_cid};
 use flow::ConnFlow;
 pub use flow::DEFAULT_STREAM_SEND_BUFFER;
 use hs_plane::{CryptoLevel, Level};
+use liveness::Guard;
 pub use send_streams::StreamBlocked;
 use stream_ids::StreamIds;
 
@@ -50,6 +51,7 @@ mod held_stream_tests;
 #[cfg(test)]
 mod hostile_tests;
 mod hs_plane;
+mod liveness;
 mod reclaim;
 mod send_credit;
 mod send_streams;
@@ -234,6 +236,8 @@ pub struct Connection {
     /// Server: TLS config + caller parameters, held until the
     /// first Initial names the ids the parameters must carry.
     server_setup: Option<(TlsConfig, Vec<u8>)>,
+    /// Server handshake deadline and amplification limit.
+    guard: Guard,
     /// Time of the last handshake-plane send (0 = never;
     /// stamps floor at 1 µs).
     last_hs_sent_us: u64,
@@ -487,6 +491,7 @@ impl Connection {
             crypto: Default::default(),
             tls_tx_level: Level::Initial,
             server_setup: None,
+            guard: Guard::new(side),
             last_hs_sent_us: 0,
             hs_pto_backoff: 0,
             next_local_bi_stream_id: match side {
@@ -552,6 +557,7 @@ impl Connection {
     ) -> Result<Vec<Vec<u8>>, Error> {
         self.now_us = self.now_us.max(now_us);
         if let Some(dg) = incoming {
+            self.guard.on_received(dg.len());
             self.dispatch_datagram(dg)?;
         }
         self.drain_tls()?;
@@ -598,6 +604,7 @@ impl Connection {
             }
         }
         self.reap_closed_streams();
+        self.guard.gate(&mut out);
         Ok(out)
     }
 
@@ -631,23 +638,6 @@ impl Connection {
         self.established
     }
 
-    /// Earliest armed timer deadline (µs on the caller's
-    /// clock), or `None` when nothing is armed. A driver
-    /// that parks may bound its sleep with this; coarser
-    /// cadences (e.g. a fixed 500 µs park slice) merely add
-    /// their slice to the probe latency.
-    pub fn next_wakeup_us(&self) -> Option<u64> {
-        let mut deadline: Option<u64> = None;
-        if !self.handshake_confirmed && self.last_hs_sent_us > 0 {
-            deadline = Some(self.last_hs_sent_us + (self.pto_us() << self.hs_pto_backoff));
-        }
-        if !self.sent_packets.is_empty() && self.last_ae_sent_us > 0 {
-            let t = self.last_ae_sent_us + (self.pto_us() << self.pto_backoff);
-            deadline = Some(deadline.map_or(t, |d| d.min(t)));
-        }
-        deadline
-    }
-
     /// Smoothed RTT (RFC 9002 §5.3) in µs — `None` until
     /// the first sample (an ACK newly covering the largest
     /// acknowledged packet).
@@ -667,73 +657,6 @@ impl Connection {
     pub fn set_congestion_algorithm(&mut self, algo: CongestionAlgorithm) {
         self.cc_algo = algo;
         self.cubic_epoch_start_us = 0;
-    }
-
-    /// Set the quiet-link probe interval (µs, default
-    /// 2.5 s): a link with no inbound traffic for this
-    /// long gets a PING — its ACK (any inbound packet) is
-    /// the liveness proof, and the PTO machinery retries a
-    /// lost probe. Liveness runs only on timed pumps
-    /// ([`pump_at`](Self::pump_at)).
-    pub fn set_keepalive_us(&mut self, keepalive_us: u64) {
-        self.keepalive_us = keepalive_us.max(1);
-    }
-
-    /// Set the no-inbound death bound (µs, default 10 s):
-    /// with no inbound traffic for this long — keepalive
-    /// probes included — the link is declared dead and
-    /// `pump_at` returns [`Error::Timeout`]. Also bounds a
-    /// handshake against a peer that never answers.
-    pub fn set_idle_timeout_us(&mut self, idle_timeout_us: u64) {
-        self.idle_timeout_us = idle_timeout_us.max(1);
-    }
-
-    /// Link-liveness check (1.8.0), on the caller's clock.
-    /// Quiet past the keepalive interval → queue a PING;
-    /// no inbound past the idle timeout → the link is
-    /// dead. Any inbound datagram resets both. Frozen
-    /// clock (untimed pumps) = liveness off, like every
-    /// other timer.
-    fn check_liveness(&mut self) -> Result<(), Error> {
-        let now = self.now_us;
-        if now == 0 {
-            return Ok(());
-        }
-        // Gap forgiveness: liveness verdicts are only valid
-        // under continuous driving (a call's drive loop
-        // pumps every ≲ 5 ms). A pump gap wider than the
-        // keepalive interval means nobody was watching the
-        // link — re-anchor instead of declaring a false
-        // death on the first pump of the next call.
-        if now.saturating_sub(self.last_liveness_check_us) > self.keepalive_us
-            && self.last_liveness_check_us > 0
-        {
-            self.last_inbound_us = now.max(1);
-        }
-        self.last_liveness_check_us = now;
-        if self.established {
-            if self.last_inbound_us == 0 {
-                return Ok(());
-            }
-            let quiet = now.saturating_sub(self.last_inbound_us);
-            if quiet >= self.idle_timeout_us {
-                return Err(Error::Timeout);
-            }
-            if quiet >= self.keepalive_us
-                && now.saturating_sub(self.last_keepalive_us) >= self.keepalive_us
-            {
-                self.ping_pending = true;
-                self.last_keepalive_us = now;
-            }
-        } else if self.hs_started_us > 0
-            && now.saturating_sub(self.hs_started_us.max(self.last_inbound_us))
-                >= self.idle_timeout_us
-        {
-            // Handshake started, peer quiet ever since —
-            // connect-to-dead-server shape.
-            return Err(Error::Timeout);
-        }
-        Ok(())
     }
 
     /// Probe timeout for the current estimator state:

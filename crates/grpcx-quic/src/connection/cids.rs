@@ -21,6 +21,10 @@ pub const LOCAL_CID_LEN: usize = 8;
 const ID_ORIGINAL_DCID: u64 = 0x00;
 const ID_INITIAL_SCID: u64 = 0x0f;
 const ID_MAX_DATAGRAM_FRAME_SIZE: u64 = 0x20;
+/// Parameters only a server may send (RFC 9000 §18.2):
+/// original_destination_connection_id, stateless_reset_token,
+/// preferred_address, retry_source_connection_id.
+const SERVER_ONLY: [u64; 4] = [ID_ORIGINAL_DCID, 0x02, 0x0d, 0x10];
 /// Every connection accepts DATAGRAM frames (RFC 9221) of
 /// this size and announces it.
 const MAX_DATAGRAM_FRAME_SIZE: u64 = 65535;
@@ -106,8 +110,11 @@ impl Connection {
     }
 
     /// RFC 9000 §7.3: the ids in the peer's parameters must
-    /// match the ones on its packets. Opaque (non-parameter)
-    /// blobs on either side skip the check.
+    /// match the ones on its packets, and a client sends none
+    /// of the server-only parameters (§18.2). Opaque blobs on
+    /// our side skip the check; with real parameters of ours,
+    /// a peer blob that does not decode is refused by
+    /// `resolve_peer_params` right after this.
     pub(super) fn check_peer_cids(&self, raw: &[u8]) -> Result<(), Error> {
         if self.flow.local.is_none() || TransportParams::decode(raw).is_err() {
             return Ok(());
@@ -127,7 +134,7 @@ impl Connection {
                 }
             }
             Side::Server => {
-                if get(ID_ORIGINAL_DCID).is_some() {
+                if SERVER_ONLY.iter().any(|&id| get(id).is_some()) {
                     return Err(Error::TransportParameter);
                 }
             }
@@ -189,6 +196,25 @@ mod tests {
         assert_eq!(c.check_peer_cids(&base), Err(Error::TransportParameter));
         // opaque legacy bytes are not checked
         assert_eq!(c.check_peer_cids(b"grpcx-s"), Ok(()));
+    }
+
+    #[test]
+    fn a_server_refuses_server_only_parameters_from_a_client() {
+        let mut c = super::super::hostile_tests::client();
+        c.side = Side::Server;
+        let client_id = cid(&[5; 8]);
+        c.peer_cid = client_id;
+        let base = with_cid_params(TransportParams::default().encode(), None, &client_id);
+        assert_eq!(c.check_peer_cids(&base), Ok(()));
+        for (id, len) in [(0x00u64, 8usize), (0x02, 16), (0x0d, 41), (0x10, 8)] {
+            let mut p = base.clone();
+            push_entry(&mut p, id, &vec![1u8; len]);
+            assert_eq!(
+                c.check_peer_cids(&p),
+                Err(Error::TransportParameter),
+                "id {id:#x}"
+            );
+        }
     }
 
     #[test]

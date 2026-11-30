@@ -646,6 +646,19 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   certificate chain or a ClientHello larger than one packet works.
 
 ### Fixed (browser interop)
+- A server bounds its handshake (`set_handshake_timeout_us`, default
+  10 s from the first timed pump) whatever the liveness settings, and
+  before the client's address is validated (a Handshake packet from
+  it) sends at most three times the bytes it received (RFC 9000
+  §8.1), so a spoofed or junk Initial costs a bounded amount and ends.
+- A long-header packet that does not parse is dropped like one that
+  does not decrypt (RFC 9000 §12.2), instead of failing the handshake.
+- A server refuses client transport parameters only a server may send
+  (stateless_reset_token, preferred_address,
+  retry_source_connection_id, original_destination_connection_id).
+- `next_deadline_us()` adds keepalive, idle and handshake deadlines to
+  `next_wakeup_us()`, so a driver can park until the next one;
+  `TransportParams::encode_with_max_idle_timeout(ms)`.
 - A datagram with several coalesced packets is read packet by packet
   (RFC 9000 §12.2), and keys one packet unlocks open the next.
 - Truncated packet numbers (1 to 4 bytes) are expanded against the

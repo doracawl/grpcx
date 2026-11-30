@@ -62,3 +62,49 @@ fn a_truncated_or_corrupted_initial_is_dropped_not_fatal() {
     let out = s.pump(Some(DG1)).expect("dg1");
     assert!(kinds(&out).contains(&2));
 }
+
+#[test]
+fn a_spoofed_initial_gets_at_most_three_times_its_bytes_and_then_times_out() {
+    let mut s = server();
+    let mut sent = 0usize;
+    let mut now = 1_000u64;
+    for d in [DG0, DG1] {
+        sent += s
+            .pump_at(Some(d), true, now)
+            .expect("flight")
+            .iter()
+            .map(Vec::len)
+            .sum::<usize>();
+    }
+    // nobody answers: handshake resends stay under the limit until
+    // the handshake deadline ends the connection
+    let end = loop {
+        now += 50_000;
+        match s.pump_at(None, true, now) {
+            Ok(out) => sent += out.iter().map(Vec::len).sum::<usize>(),
+            Err(e) => break e,
+        }
+        assert!(now < 60_000_000, "no handshake deadline");
+    };
+    assert_eq!(end, grpcx_quic::Error::Timeout);
+    assert!(now <= 11_000_000, "deadline at {now} us");
+    let received = DG0.len() + DG1.len();
+    assert!(
+        sent > 0 && sent <= 3 * received,
+        "sent {sent} for {received}"
+    );
+}
+
+#[test]
+fn the_handshake_deadline_ignores_disabled_liveness() {
+    let mut s = server();
+    s.set_keepalive_us(u64::MAX);
+    s.set_idle_timeout_us(u64::MAX);
+    s.set_handshake_timeout_us(200_000);
+    s.pump_at(Some(DG0), true, 1).expect("first");
+    assert!(s.next_deadline_us().is_some_and(|t| t <= 200_001));
+    assert_eq!(
+        s.pump_at(None, true, 200_001),
+        Err(grpcx_quic::Error::Timeout)
+    );
+}
