@@ -12,9 +12,6 @@
 //! Kernels >= 5.4 set `IORING_FEAT_SINGLE_MMAP`, which lets the SQ
 //! and CQ ring share one mapping; this module collapses the two
 //! mappings into one when the feature is advertised.
-//!
-//! T18 stops at the bare regions + head/tail accessors. T19 (SQE
-//! encode) and T20 (CQE reap) build on top.
 
 use core::mem::size_of;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -29,13 +26,10 @@ use crate::sys::linux::raw::{
 };
 use crate::types::{IoError, IoErrorKind, IoResult};
 
-/// Pretend size of an io_uring SQE in bytes. The default ring layout
-/// uses 64-byte SQEs; the `IORING_SETUP_SQE128` flag (kernels >= 5.19)
-/// doubles this and is not used at L1.
+/// SQE and CQE sizes of the default ring layout; `IORING_SETUP_SQE128`
+/// and `IORING_SETUP_CQE32` (kernels >= 5.19), which double them, are
+/// not used at L1.
 const SQE_SIZE: usize = 64;
-
-/// Pretend size of an io_uring CQE in bytes. Default layout; the
-/// `IORING_SETUP_CQE32` flag (kernels >= 5.19) doubles this.
 const CQE_SIZE: usize = 16;
 
 /// Errno values that mean "the kernel does not (or refuses to)
@@ -317,31 +311,45 @@ impl Ring {
     }
 
     /// Submit `to_submit` SQEs and block in the kernel until at least
-    /// `min_complete` CQEs are available.
+    /// `min_complete` CQEs are available. Wakes an idle SQPOLL thread,
+    /// which would otherwise never take the SQEs this waits on.
     pub fn submit_and_wait(&self, to_submit: u32, min_complete: u32) -> IoResult<i32> {
-        raw::io_uring_enter(self.fd, to_submit, min_complete, IORING_ENTER_GETEVENTS)
+        let wake = if self.sq_needs_wakeup() {
+            IORING_ENTER_SQ_WAKEUP
+        } else {
+            0
+        };
+        raw::io_uring_enter(
+            self.fd,
+            to_submit,
+            min_complete,
+            IORING_ENTER_GETEVENTS | wake,
+        )
     }
 
-    /// Fast-path submit for SQPOLL rings: skip the syscall when the
-    /// kernel polling thread is awake. Returns the number of SQEs
-    /// the kernel consumed (0 if the thread was awake and picked
-    /// them up without needing a wakeup).
-    ///
-    /// On a non-SQPOLL ring this is identical to [`Self::submit`]
-    /// since the `IORING_SQ_NEED_WAKEUP` flag is never set by the
-    /// kernel; callers should still prefer the named API for
-    /// readability.
+    /// Fast-path submit for SQPOLL rings: no syscall while the kernel
+    /// polling thread is awake (returns `to_submit` then), otherwise one
+    /// `IORING_ENTER_SQ_WAKEUP` enter. Same as [`Self::submit`] semantics
+    /// on a non-SQPOLL ring, which never needs a wakeup.
     pub fn submit_sqpoll(&self, to_submit: u32) -> IoResult<i32> {
-        // SAFETY: `sq_off.flags` is a u32-aligned byte offset inside
-        // the SQ-ring mapping; the returned reference's lifetime is
-        // bounded by `&self` and the mapping outlives the borrow.
-        let flags: &AtomicU32 = unsafe { atomic_at(self.sq_ring_ptr, self.params.sq_off.flags) };
-        let sq_flags = flags.load(Ordering::Acquire);
-        if (sq_flags & IORING_SQ_NEED_WAKEUP) != 0 {
+        if self.sq_needs_wakeup() {
             raw::io_uring_enter(self.fd, to_submit, 0, IORING_ENTER_SQ_WAKEUP)
         } else {
             Ok(to_submit as i32)
         }
+    }
+
+    fn sq_needs_wakeup(&self) -> bool {
+        if self.params.flags & IORING_SETUP_SQPOLL == 0 {
+            return false;
+        }
+        // the sq tail store must be visible before the flag load, else
+        // the thread can go to sleep unseen with our entry unread
+        core::sync::atomic::fence(Ordering::SeqCst);
+        // SAFETY: `sq_off.flags` is a u32-aligned offset inside the SQ
+        // ring mapping, which outlives `&self`
+        let flags = unsafe { atomic_at(self.sq_ring_ptr, self.params.sq_off.flags) };
+        flags.load(Ordering::Relaxed) & IORING_SQ_NEED_WAKEUP != 0
     }
 
     /// Register a file-descriptor table with the ring
