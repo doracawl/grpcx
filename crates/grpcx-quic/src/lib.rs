@@ -44,13 +44,16 @@ extern crate std;
 #[doc(hidden)]
 pub mod __fuzz_helpers;
 
+mod cc;
 mod connection;
 mod frame;
 mod initial;
 mod packet;
 mod protection;
 mod sizes;
+mod stream_state;
 mod varint;
+mod wire;
 
 pub use connection::CongestionAlgorithm;
 pub use connection::Connection as QuicConnection;
