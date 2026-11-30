@@ -19,6 +19,14 @@ transports carrying wire format v2, plus a `RpcChannel` trait that
 lets generated client stubs ride either the existing v1 mux-frame
 pipelines or the v2 wire pipelines transparently.
 
+### Fixed
+
+- The `grpcx/ws-mux` server answers a WebSocket upgrade without
+  `Sec-WebSocket-Extensions` or `Sec-WebSocket-Protocol`. It used to
+  echo the client's offers, so a browser that offered
+  `permessage-deflate` sent compressed messages the server could not
+  read.
+
 ### Changed
 
 - The `grpcx/h3` transport announces RFC 9000 transport parameters

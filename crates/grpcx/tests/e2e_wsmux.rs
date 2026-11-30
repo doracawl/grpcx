@@ -356,3 +356,28 @@ fn ws_mux_blackholed_link_dies_within_idle_timeout() {
         }
     }
 }
+
+#[test]
+fn browser_upgrade_offer_negotiates_no_extension_or_subprotocol() {
+    // what Chromium sends: a permessage-deflate offer, plus a subprotocol
+    // list when the page asks for one
+    let request = "GET /grpcx-ws-mux HTTP/1.1\r\n\
+        Host: 127.0.0.1:8080\r\n\
+        Connection: Upgrade\r\n\
+        Upgrade: websocket\r\n\
+        Origin: http://127.0.0.1:8000\r\n\
+        Sec-WebSocket-Version: 13\r\n\
+        Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+        Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n\
+        Sec-WebSocket-Protocol: a, b\r\n\
+        \r\n";
+    let server = Server::new();
+    let mut conn = server.accept_ws_mux();
+    let out = conn.pump(Some(request.as_bytes())).unwrap().concat();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.starts_with("HTTP/1.1 101 "), "{text}");
+    assert!(text.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"));
+    assert!(!text.contains("Sec-WebSocket-Extensions"), "{text}");
+    assert!(!text.contains("Sec-WebSocket-Protocol"), "{text}");
+    assert!(conn.is_ready());
+}

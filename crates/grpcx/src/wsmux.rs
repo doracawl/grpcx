@@ -420,8 +420,13 @@ impl WsMuxServerConn {
             let head: Vec<u8> = self.in_buf.drain(..end).collect();
             let hs = grpcx_ws::parse_client_handshake_request(&head)
                 .map_err(|_| RpcError::Transport("ws: bad upgrade request"))?;
-            let mut resp_hs = hs.clone();
-            resp_hs.accept_key = grpcx_ws::derive_accept_key(&hs.request_key);
+            // ws-mux negotiates no extension and no subprotocol: echoing a
+            // browser's `permessage-deflate` offer would make it send
+            // compressed messages this server cannot read
+            let resp_hs = Handshake {
+                accept_key: grpcx_ws::derive_accept_key(&hs.request_key),
+                ..Handshake::default()
+            };
             let resp = grpcx_ws::build_server_handshake_response(&resp_hs);
             self.out_queue.push(resp.into_bytes());
             self.state = WsServerState::Open;
