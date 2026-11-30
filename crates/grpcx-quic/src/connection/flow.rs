@@ -1,10 +1,13 @@
 //! Stream and connection flow control (RFC 9000 §4).
 //!
 //! Credit comes from the transport parameters each side
-//! passed at construction. Parameters that do not decode as
-//! RFC 9000 transport parameters switch flow control off for
-//! that direction (the pre-flow-control behaviour), so a peer
-//! built against opaque parameter bytes keeps working.
+//! passed at construction. Local parameters that do not
+//! decode as RFC 9000 transport parameters (legacy opaque
+//! bytes) switch flow control off both ways, the
+//! pre-flow-control behaviour; such an endpoint also accepts
+//! a peer with opaque parameters. An endpoint that announces
+//! real parameters fails the handshake on undecodable peer
+//! parameters (TRANSPORT_PARAMETER_ERROR).
 //!
 //! Receive credit is re-granted only for bytes the
 //! application has read, in steps of half a window, so an
@@ -15,7 +18,15 @@ use super::Connection;
 use crate::frame::Frame;
 use crate::initial::Side;
 use crate::transport_params::TransportParams;
+use crate::varint::MAX_VARINT;
 use crate::{Error, StreamId};
+use alloc::collections::BTreeMap;
+
+/// Reclaimed streams whose final size is still unknown,
+/// remembered so the peer's late bytes return their credit.
+/// Past the cap the lowest id is forgotten; its late bytes,
+/// at most one stream window, are then never re-granted.
+const MAX_RECLAIMED: usize = 4096;
 
 /// Default cap on bytes one stream holds in its send buffer
 /// (queued plus sent-but-unacknowledged) before
@@ -42,6 +53,8 @@ pub(crate) struct ConnFlow {
     pub(crate) send_max: u64,
     pub(crate) sent: u64,
     pub(crate) send_buffer: usize,
+    /// sid -> (bytes counted so far, stream receive limit).
+    pub(crate) reclaimed: BTreeMap<u64, (u64, u64)>,
 }
 
 impl ConnFlow {
@@ -56,10 +69,18 @@ impl ConnFlow {
             send_max: 0,
             sent: 0,
             send_buffer: DEFAULT_STREAM_SEND_BUFFER,
+            reclaimed: BTreeMap::new(),
         }
     }
 
     /// Connection credit left for new stream bytes.
+    pub(crate) fn remember_reclaimed(&mut self, sid: u64, counted: u64, limit: u64) {
+        if self.reclaimed.len() >= MAX_RECLAIMED {
+            self.reclaimed.pop_first();
+        }
+        self.reclaimed.insert(sid, (counted, limit));
+    }
+
     pub(crate) fn send_room(&self) -> u64 {
         match self.peer {
             PeerParams::Unknown => 0,
@@ -114,6 +135,15 @@ impl StreamFlow {
         }
     }
 
+    /// Out-of-order segments the stream may hold: one per
+    /// KiB of window, at least 64 (a full window of
+    /// reordered 1350-byte packets needs fewer).
+    pub(crate) fn max_parked(&self) -> usize {
+        usize::try_from(self.recv_window / 1024)
+            .unwrap_or(usize::MAX)
+            .max(64)
+    }
+
     /// Stream credit left for new bytes at `sent_offset`.
     pub(crate) fn send_room(&self, sent_offset: u64) -> u64 {
         if !self.send_ready {
@@ -125,38 +155,55 @@ impl StreamFlow {
 
 impl Connection {
     /// Learn the peer's parameters once TLS has them.
-    pub(super) fn resolve_peer_params(&mut self) {
+    pub(super) fn resolve_peer_params(&mut self) -> Result<(), Error> {
         if !matches!(self.flow.peer, PeerParams::Unknown) {
-            return;
+            return Ok(());
         }
         let Some(raw) = self.endpoint.peer_transport_params() else {
-            return;
+            return Ok(());
         };
         self.flow.peer = match TransportParams::decode(&raw) {
             Ok(p) => {
                 self.flow.send_max = self.flow.send_max.max(p.initial_max_data);
+                self.stream_ids.set_peer(Some(p));
                 PeerParams::Known(p)
             }
-            Err(_) => PeerParams::Unlimited,
+            Err(_) if self.flow.local.is_none() => {
+                self.stream_ids.set_peer(None);
+                PeerParams::Unlimited
+            }
+            Err(_) => return Err(Error::TransportParameter),
         };
+        Ok(())
     }
 
-    /// Admit received stream bytes ending at `end`: a peer
-    /// that overruns the credit we granted is a connection
-    /// error (FLOW_CONTROL_ERROR, RFC 9000 §4.1).
-    pub(super) fn flow_on_recv(&mut self, sid: u64, end: u64) -> Result<(), Error> {
-        self.resolve_peer_params();
+    /// Admit received stream bytes ending at `end` (`fin`:
+    /// `end` is the final size): a peer that overruns the
+    /// credit we granted is a FLOW_CONTROL_ERROR (RFC 9000
+    /// §4.1), one that moves a final size a FINAL_SIZE_ERROR
+    /// (§4.5).
+    pub(super) fn flow_on_recv(&mut self, sid: u64, end: u64, fin: bool) -> Result<(), Error> {
+        if end > MAX_VARINT {
+            return Err(Error::FlowControl);
+        }
         let side = self.side;
         let st = self.streams.entry(sid).or_default();
         st.fc.init(sid, side, &self.flow);
+        check_final_size(st.fin_offset, st.fc.recv_highest, end, fin)?;
         if end <= st.fc.recv_highest {
             return Ok(());
         }
         if self.flow.local.is_some() && end > st.fc.recv_max {
             return Err(Error::FlowControl);
         }
-        self.flow.recv_highest += end - st.fc.recv_highest;
+        let grew = end - st.fc.recv_highest;
         st.fc.recv_highest = end;
+        self.flow_count_received(grew)
+    }
+
+    /// Charge `n` newly received bytes to the connection.
+    pub(super) fn flow_count_received(&mut self, n: u64) -> Result<(), Error> {
+        self.flow.recv_highest = self.flow.recv_highest.saturating_add(n);
         if self.flow.recv_highest > self.flow.recv_max {
             return Err(Error::FlowControl);
         }
@@ -187,7 +234,7 @@ impl Connection {
         self.flow_conn_consumed(n as u64, local.initial_max_data);
     }
 
-    fn flow_conn_consumed(&mut self, n: u64, window: u64) {
+    pub(super) fn flow_conn_consumed(&mut self, n: u64, window: u64) {
         let f = &mut self.flow;
         f.recv_consumed += n;
         if f.recv_max - f.recv_consumed < window / 2 {
@@ -213,37 +260,22 @@ impl Connection {
         }
     }
 
-    /// RESET_STREAM from the peer: its final size counts as
-    /// received (the peer charged it to our window), and none of
-    /// it will be read.
-    pub(super) fn flow_on_reset(&mut self, sid: u64, final_size: u64) {
-        let Some(st) = self.streams.get_mut(&sid) else {
-            return;
-        };
-        if st.peer_reset || self.flow.local.is_none() {
-            return;
-        }
-        if final_size > st.fc.recv_highest {
-            self.flow.recv_highest += final_size - st.fc.recv_highest;
-            st.fc.recv_highest = final_size;
-        }
-        self.flow_release_unread(sid);
-    }
-
     /// MAX_DATA / MAX_STREAM_DATA from the peer.
-    pub(super) fn flow_on_credit(&mut self, f: &Frame) {
+    pub(super) fn flow_on_credit(&mut self, f: &Frame) -> Result<(), Error> {
         match f {
             Frame::MaxData(v) => self.flow.send_max = self.flow.send_max.max(*v),
             Frame::MaxStreamData {
                 stream_id,
                 max_data,
             } => {
+                self.check_send_side_frame(stream_id.0)?;
                 if let Some(st) = self.streams.get_mut(&stream_id.0) {
                     st.fc.send_max = st.fc.send_max.max(*max_data);
                 }
             }
             _ => {}
         }
+        Ok(())
     }
 
     /// How many more bytes `stream` accepts before its send
@@ -274,7 +306,6 @@ impl Connection {
     /// parameters are unknown;
     /// `u64::MAX` when the peer does no flow control).
     pub fn stream_send_credit(&mut self, stream: StreamId) -> Option<u64> {
-        self.resolve_peer_params();
         if matches!(self.flow.peer, PeerParams::Unknown) {
             return None;
         }
@@ -285,50 +316,18 @@ impl Connection {
     }
 }
 
-/// Limit on implicitly opened peer stream ids remembered at
-/// once (a peer jumping further ahead is a protocol error).
-const MAX_STREAM_GAPS: usize = 1024;
-
-/// Which peer-initiated stream ids exist or have existed, so
-/// late or duplicate data for a stream already reaped is
-/// dropped instead of re-creating it (which would announce
-/// it again and charge its bytes to the connection window
-/// with nobody left to read them).
-#[derive(Default)]
-pub(crate) struct PeerStreamIds {
-    /// Next unseen id per type (index 0 = bidi, 1 = uni),
-    /// stored as `id + 4` so 0 means none seen.
-    next: [u64; 2],
-    /// Ids below `next` not seen yet (RFC 9000 §3.2: opening
-    /// a stream implicitly opens every lower one of its type).
-    gaps: alloc::collections::BTreeSet<u64>,
-}
-
-impl PeerStreamIds {
-    /// `Ok(true)` = a new stream; `Ok(false)` = an id already
-    /// opened and since reaped.
-    pub(crate) fn admit(&mut self, sid: u64) -> Result<bool, Error> {
-        let kind = ((sid >> 1) & 1) as usize;
-        let lowest = sid & 3;
-        let next = if self.next[kind] == 0 {
-            lowest
-        } else {
-            self.next[kind] - 4
-        };
-        if sid < next {
-            return Ok(self.gaps.remove(&sid));
-        }
-        let mut gap = next;
-        while gap < sid {
-            if self.gaps.len() >= MAX_STREAM_GAPS {
-                return Err(Error::BadFrame);
-            }
-            self.gaps.insert(gap);
-            gap += 4;
-        }
-        self.next[kind] = sid + 8;
-        Ok(true)
+/// RFC 9000 §4.5: bytes ending at `end` against a stream
+/// whose final size is `known`, or whose highest received
+/// offset is `highest`.
+fn check_final_size(known: Option<u64>, highest: u64, end: u64, fin: bool) -> Result<(), Error> {
+    let bad = match known {
+        Some(f) => end > f || (fin && end != f),
+        None => fin && end < highest,
+    };
+    if bad {
+        return Err(Error::FinalSize);
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -344,33 +343,17 @@ mod tests {
     fn data_past_the_granted_credit_is_a_flow_control_error() {
         let mut c = client(&TransportParams::with_windows(1000, 1500));
         // server-initiated bidi stream 1 uses bidi_remote credit
-        assert_eq!(c.flow_on_recv(1, 1000), Ok(()));
-        assert_eq!(c.flow_on_recv(1, 1001), Err(Error::FlowControl));
+        assert_eq!(c.flow_on_recv(1, 1000, false), Ok(()));
+        assert_eq!(c.flow_on_recv(1, 1001, false), Err(Error::FlowControl));
         // the connection window is shared: 1000 + 600 > 1500
-        assert_eq!(c.flow_on_recv(5, 500), Ok(()));
-        assert_eq!(c.flow_on_recv(5, 600), Err(Error::FlowControl));
+        assert_eq!(c.flow_on_recv(5, 500, false), Ok(()));
+        assert_eq!(c.flow_on_recv(5, 600, false), Err(Error::FlowControl));
     }
 
     #[test]
     fn opaque_local_parameters_enforce_nothing() {
         let mut c = Connection::new_client(&TlsConfig::client(), "flow.example", b"c".to_vec())
             .expect("client");
-        assert_eq!(c.flow_on_recv(1, 1 << 40), Ok(()));
-    }
-
-    #[test]
-    fn peer_stream_ids_drop_reaped_ids_and_keep_implicit_ones() {
-        let mut ids = PeerStreamIds::default();
-        assert_eq!(ids.admit(0), Ok(true));
-        assert_eq!(ids.admit(0), Ok(false));
-        // 12 implicitly opens 4 and 8
-        assert_eq!(ids.admit(12), Ok(true));
-        assert_eq!(ids.admit(8), Ok(true));
-        assert_eq!(ids.admit(8), Ok(false));
-        assert_eq!(ids.admit(4), Ok(true));
-        // uni ids are a separate sequence
-        assert_eq!(ids.admit(2), Ok(true));
-        assert_eq!(ids.admit(2), Ok(false));
-        assert_eq!(ids.admit(4 * 5000), Err(Error::BadFrame));
+        assert_eq!(c.flow_on_recv(1, 1 << 40, false), Ok(()));
     }
 }

@@ -71,7 +71,10 @@ pub use protection::{
     AeadSuite, apply_header_protection, protect_payload, remove_header_protection,
     unprotect_payload,
 };
-pub use transport_params::{DEFAULT_CONNECTION_WINDOW, DEFAULT_STREAM_WINDOW, TransportParams};
+pub use transport_params::{
+    DEFAULT_CONNECTION_WINDOW, DEFAULT_MAX_STREAMS_BIDI, DEFAULT_MAX_STREAMS_UNI,
+    DEFAULT_STREAM_WINDOW, TransportParams,
+};
 
 // ============================================================
 // Connection identifiers + stream identifiers.
@@ -120,4 +123,17 @@ pub enum Error {
     /// The peer sent more stream data than the credit we
     /// granted (RFC 9000 §4.1 FLOW_CONTROL_ERROR).
     FlowControl,
+    /// The peer changed a stream's final size or sent data
+    /// past it (RFC 9000 §4.5 FINAL_SIZE_ERROR).
+    FinalSize,
+    /// The peer opened more streams than we allowed
+    /// (RFC 9000 §4.6 STREAM_LIMIT_ERROR).
+    StreamLimit,
+    /// A frame for a stream in a state that forbids it, such
+    /// as one of our stream ids we never opened (RFC 9000
+    /// §19.8 STREAM_STATE_ERROR).
+    StreamState,
+    /// The peer's transport parameters are malformed (RFC
+    /// 9000 §7.4 TRANSPORT_PARAMETER_ERROR).
+    TransportParameter,
 }

@@ -11,7 +11,6 @@
 //! - No coalesced packets (each pump emits one datagram per
 //!   encryption level that has data; the loopback bus is
 //!   reliable + ordered so it works in tests).
-//! - No stream-level flow control.
 //! - No connection migration.
 //! - No 0-RTT.
 //!
@@ -36,16 +35,28 @@ use grpcx_crypto::TlsConfig;
 use grpcx_crypto::quic_handshake::{QuicEndpoint, QuicKeyChange, QuicKeys, QuicVersion};
 
 pub use crate::cc::CongestionAlgorithm;
+use flow::ConnFlow;
 pub use flow::DEFAULT_STREAM_SEND_BUFFER;
-use flow::{ConnFlow, PeerStreamIds};
+use stream_ids::StreamIds;
 
 pub(crate) mod flow;
+#[cfg(test)]
+mod hostile_tests;
+mod reclaim;
+mod send_streams;
+pub(crate) mod stream_ids;
 use crate::cc::{cubic_k_ms, cubic_window};
 use crate::stream_state::{StreamState, crypto_accept, merge_span};
 use crate::wire::*;
 
 pub(crate) const TAG_LEN: usize = 16;
 pub(crate) const PN_LEN: u8 = 4;
+/// Worst-case STREAM frame header (type + three 8-byte
+/// varints); frames are chunked to the budget minus this.
+const FRAME_OVERHEAD: usize = 30;
+/// Out-of-order CRYPTO segments held per level; a handshake
+/// flight is a few kilobytes.
+const MAX_CRYPTO_PARKED: usize = 256;
 
 /// One end of a QUIC connection — client or server. Drives the
 /// handshake to 1-RTT and multiplexes application streams.
@@ -278,7 +289,7 @@ pub struct Connection {
 
     /// Flow control (RFC 9000 §4) — see `flow`.
     flow: ConnFlow,
-    peer_stream_ids: PeerStreamIds,
+    stream_ids: StreamIds,
 }
 
 /// RFC 9002 §6.1.1 kPacketThreshold — a packet this many
@@ -476,8 +487,8 @@ impl Connection {
             outbound_datagrams: Vec::new(),
             inbound_datagrams: Vec::new(),
             established: false,
+            stream_ids: StreamIds::new(flow.local),
             flow,
-            peer_stream_ids: PeerStreamIds::default(),
         }
     }
 
@@ -526,36 +537,8 @@ impl Connection {
         if let Some(dg) = incoming {
             self.dispatch_datagram(dg)?;
         }
-        // Drain pending CRYPTO bytes from TLS into a per-level
-        // queue.
-        loop {
-            let (hs_bytes, kc) = self.endpoint.write_hs();
-            let mut had_progress = !hs_bytes.is_empty();
-            if !hs_bytes.is_empty() {
-                // Route bytes to whichever level is currently
-                // active for outgoing CRYPTO: if Handshake keys
-                // are installed, use Handshake; else Initial.
-                if self.handshake_keys.is_some() {
-                    self.send_crypto_handshake(&hs_bytes)?;
-                } else {
-                    self.send_crypto_initial(&hs_bytes)?;
-                }
-            }
-            if let Some(change) = kc {
-                had_progress = true;
-                match change {
-                    QuicKeyChange::Handshake(k) => {
-                        self.handshake_keys = Some(k);
-                    }
-                    QuicKeyChange::OneRtt(k) => {
-                        self.one_rtt_keys = Some(k);
-                    }
-                }
-            }
-            if !had_progress {
-                break;
-            }
-        }
+        self.drain_tls()?;
+        self.resolve_peer_params()?;
         if !self.established && !self.endpoint.is_handshaking() && self.one_rtt_keys.is_some() {
             self.established = true;
             if self.side == Side::Server {
@@ -602,26 +585,31 @@ impl Connection {
                 out.push(dg);
             }
         }
-        // Reap soft-closed streams whose send queues have
-        // fully drained (guarded so the sweep only runs
-        // when a close is actually pending).
-        if self.reap_pending {
-            // A closing stream is reaped only once fully
-            // ACKNOWLEDGED (not merely on the wire) — the
-            // buffer is the retransmit source until then.
-            let done: Vec<u64> = self
-                .streams
-                .iter()
-                .filter(|(_, st)| st.closing && st.fully_acked())
-                .map(|(&sid, _)| sid)
-                .collect();
-            for sid in done {
-                self.flow_release_unread(sid);
-                self.streams.remove(&sid);
-            }
-            self.reap_pending = self.streams.values().any(|st| st.closing);
-        }
+        self.reap_closed_streams();
         Ok(out)
+    }
+
+    /// Move pending CRYPTO bytes from TLS into the queue of
+    /// whichever level is active for outgoing CRYPTO
+    /// (Handshake once its keys are installed, else Initial),
+    /// and install new keys.
+    fn drain_tls(&mut self) -> Result<(), Error> {
+        loop {
+            let (hs_bytes, kc) = self.endpoint.write_hs();
+            if hs_bytes.is_empty() && kc.is_none() {
+                return Ok(());
+            }
+            if !hs_bytes.is_empty() && self.handshake_keys.is_some() {
+                self.send_crypto_handshake(&hs_bytes)?;
+            } else if !hs_bytes.is_empty() {
+                self.send_crypto_initial(&hs_bytes)?;
+            }
+            match kc {
+                Some(QuicKeyChange::Handshake(k)) => self.handshake_keys = Some(k),
+                Some(QuicKeyChange::OneRtt(k)) => self.one_rtt_keys = Some(k),
+                None => {}
+            }
+        }
     }
 
     /// Whether the connection has reached 1-RTT.
@@ -1045,8 +1033,7 @@ impl Connection {
         if let Some(st) = self.streams.get_mut(&stream.0) {
             let drained = st.fully_acked();
             if drained {
-                self.flow_release_unread(stream.0);
-                self.streams.remove(&stream.0);
+                self.reclaim_stream(stream.0);
             } else {
                 // Queued data not yet on the wire (or not
                 // yet acknowledged) — mark and let the
@@ -1129,7 +1116,7 @@ impl Connection {
         // Both directions dead — reap now; late in-flight
         // packets are filtered by `recently_reset`.
         if st.reset_sent {
-            self.streams.remove(&sid);
+            self.reclaim_stream(sid);
             self.note_recently_reset(sid);
         }
     }
@@ -1137,12 +1124,13 @@ impl Connection {
     /// Receive side of STOP_SENDING: the peer doesn't want
     /// our data — abandon the send direction and answer
     /// with RESET_STREAM (RFC 9000 §3.5).
-    fn on_stop_sending(&mut self, sid: u64, error_code: u64) {
+    fn on_stop_sending(&mut self, sid: u64, error_code: u64) -> Result<(), Error> {
+        self.check_send_side_frame(sid)?;
         let Some(st) = self.streams.get_mut(&sid) else {
-            return;
+            return Ok(());
         };
         if st.reset_sent {
-            return; // already reset (e.g. our own cancel)
+            return Ok(()); // already reset (e.g. our own cancel)
         }
         st.reset_sent = true;
         st.closing = true;
@@ -1157,6 +1145,7 @@ impl Connection {
         if !self.reset_events.contains(&sid) {
             self.reset_events.push(sid);
         }
+        Ok(())
     }
 
     /// Peek at the named stream's receive buffer without
@@ -1347,22 +1336,15 @@ impl Connection {
     /// `allow_pure_ack` (the idle-pump batch tail). Every
     /// ack-eliciting packet is recorded for loss recovery.
     fn build_one_rtt_datagram(&mut self, allow_pure_ack: bool) -> Result<Option<Vec<u8>>, Error> {
-        self.resolve_peer_params();
-        let keys = self.one_rtt_keys.as_ref();
-        let Some(keys) = keys else {
+        if self.one_rtt_keys.is_none() {
             return Ok(None);
-        };
+        }
         // Frames encode straight into the packet buffer
         // after the header (v1.9 — see begin_short_packet);
         // `payload len` below = packet.len() - header_len.
         let (mut packet, header_len) =
             begin_short_packet(&self.peer_cid, self.one_rtt_plaintext_budget + 64);
         let mut sent_spans: Vec<RetransmitSpan> = Vec::new();
-
-        // STREAM frames, chunked to the budget. ~30 bytes
-        // covers the worst-case frame header (type + three
-        // 8-byte varints).
-        const FRAME_OVERHEAD: usize = 30;
 
         // Control frames owed to the peer ride first — both
         // are one/few bytes and ack-eliciting.
@@ -1434,66 +1416,8 @@ impl Connection {
             }
         }
 
-        let side = self.side;
-        for (sid, st) in self.streams.iter_mut() {
-            if !cc_open {
-                break;
-            }
-            if (packet.len() - header_len) + FRAME_OVERHEAD >= self.one_rtt_plaintext_budget {
-                break;
-            }
-            if is_pseudo_stream(*sid) {
-                continue;
-            }
-            if st.reset_sent {
-                continue; // cancelled — no more STREAM frames
-            }
-            let fin_pending = st.sent_fin && !st.fin_sent_on_wire;
-            if st.send_is_empty() && !fin_pending {
-                continue;
-            }
-            let room = self.one_rtt_plaintext_budget - (packet.len() - header_len) - FRAME_OVERHEAD;
-            st.fc.init(*sid, side, &self.flow);
-            let credit = st.fc.send_room(st.sent_offset).min(self.flow.send_room());
-            let take = st
-                .send_pending_len()
-                .min(room)
-                .min(usize::try_from(credit).unwrap_or(usize::MAX));
-            // Cursor advance — no front-drain, no tail
-            // memmove (see the `send_cursor` field note).
-            // The queue slice encodes straight into the
-            // packet plaintext (v0.15: was a `to_vec`
-            // round-trip through an owned `Frame`). The
-            // sent bytes stay in `pending_send` until
-            // acknowledged (the retransmit source).
-            let offset = st.sent_offset;
-            let will_be_empty = take == st.send_pending_len();
-            // FIN rides only on the frame that carries the
-            // final byte (or an empty frame once the queue
-            // is drained).
-            let fin = st.sent_fin && will_be_empty;
-            if take == 0 && !fin {
-                continue;
-            }
-            crate::frame::encode_stream_frame_into(
-                &mut packet,
-                *sid,
-                offset,
-                &st.pending_send[st.send_cursor..st.send_cursor + take],
-                fin,
-            )?;
-            st.send_cursor += take;
-            st.sent_offset += take as u64;
-            self.flow.sent += take as u64;
-            if fin {
-                st.fin_sent_on_wire = true;
-            }
-            sent_spans.push(RetransmitSpan {
-                sid: *sid,
-                offset,
-                len: take,
-                fin,
-            });
+        if cc_open {
+            self.push_new_stream_frames(&mut packet, header_len, &mut sent_spans)?;
         }
 
         // DATAGRAM frames (RFC 9221) are indivisible — pack
@@ -1559,6 +1483,7 @@ impl Connection {
                 ctrl: sent_ctrl,
             });
         }
+        let keys = self.one_rtt_keys.as_ref().expect("checked on entry");
         seal_short_packet(&mut packet, header_len, pn, keys)?;
         Ok(Some(packet))
     }
@@ -1722,6 +1647,8 @@ impl Connection {
         data: &[u8],
         fin: bool,
     ) -> Result<(), Error> {
+        self.check_recv_side_frame(sid)?;
+        let end = offset + data.len() as u64;
         // Late in-flight data for a reset stream is
         // dropped, not re-registered (eager cancel, 1.9).
         if self.recently_reset.contains(&sid) {
@@ -1730,68 +1657,37 @@ impl Connection {
         if let Some(st) = self.streams.get(&sid)
             && st.peer_reset
         {
-            return Ok(());
+            return match st.fin_offset {
+                Some(f) if end > f => Err(Error::FinalSize),
+                _ => Ok(()),
+            };
         }
-        let is_new = !self.streams.contains_key(&sid);
-        if is_new {
-            if !self.admit_new_stream(sid)? {
-                return Ok(());
+        if !self.streams.contains_key(&sid) {
+            if !self.admit_stream(sid)? {
+                return self.account_late(sid, end, fin);
             }
             self.note_peer_initiated(sid);
         }
-        let end = offset + data.len() as u64;
-        self.flow_on_recv(sid, end)?;
+        self.flow_on_recv(sid, end, fin)?;
         let st = self.streams.entry(sid).or_default();
         if fin {
             st.fin_offset = Some(end);
         }
-        if end <= st.recv_offset {
-            // Entirely a duplicate.
-        } else if offset <= st.recv_offset {
-            // Extends the contiguous prefix (trim overlap).
-            let skip = (st.recv_offset - offset) as usize;
-            st.recv_buf.extend_from_slice(&data[skip..]);
-            st.recv_offset = end;
-            // Pull any parked segments the prefix now reaches.
-            while let Some((&s, _)) = st.recv_oob.first_key_value() {
-                if s > st.recv_offset {
-                    break;
-                }
-                let (s, seg) = st.recv_oob.pop_first().expect("checked first");
-                let seg_end = s + seg.len() as u64;
-                if seg_end > st.recv_offset {
-                    let skip = (st.recv_offset - s) as usize;
-                    st.recv_buf.extend_from_slice(&seg[skip..]);
-                    st.recv_offset = seg_end;
-                }
-            }
-        } else {
-            // A hole before this segment — park it.
-            st.recv_oob.insert(offset, data.to_vec());
-        }
+        // out-of-order segments are stored without overlap, so
+        // they never hold more than the stream window
+        let max_parked = st.fc.max_parked();
+        crypto_accept(
+            &mut st.recv_offset,
+            &mut st.recv_oob,
+            offset,
+            data,
+            &mut st.recv_buf,
+            max_parked,
+        )?;
         if st.fin_offset == Some(st.recv_offset) {
             st.recv_fin = true;
         }
         Ok(())
-    }
-
-    /// Data for a stream id with no entry: `false` when the id
-    /// belonged to a stream already reaped (late duplicate).
-    fn admit_new_stream(&mut self, sid: u64) -> Result<bool, Error> {
-        let ours = (sid & 1)
-            == match self.side {
-                Side::Client => 0,
-                Side::Server => 1,
-            };
-        if ours {
-            let next = if sid & 2 != 0 {
-                self.next_local_uni_stream_id
-            } else {
-                self.next_local_bi_stream_id
-            };
-            return Ok(sid >= next);
-        }
-        self.peer_stream_ids.admit(sid)
     }
 
     fn dispatch_frames(
@@ -1820,7 +1716,14 @@ impl Connection {
                     EncryptionLevel::OneRtt => return Err(Error::BadFrame),
                 };
                 let mut in_order: Vec<u8> = Vec::new();
-                crypto_accept(recv_offset, oob, *offset, data, &mut in_order);
+                crypto_accept(
+                    recv_offset,
+                    oob,
+                    *offset,
+                    data,
+                    &mut in_order,
+                    MAX_CRYPTO_PARKED,
+                )?;
                 if !in_order.is_empty() {
                     self.endpoint
                         .read_hs(&in_order)
@@ -1866,17 +1769,13 @@ impl Connection {
                 stream_id,
                 final_size,
                 ..
-            } => {
-                self.flow_on_reset(stream_id.0, *final_size);
-                self.on_peer_reset_stream(stream_id.0);
-            }
+            } => self.on_reset_frame(stream_id.0, *final_size)?,
             Frame::StopSending {
                 stream_id,
                 application_error_code,
-            } => {
-                self.on_stop_sending(stream_id.0, *application_error_code);
-            }
-            Frame::MaxData(_) | Frame::MaxStreamData { .. } => self.flow_on_credit(f),
+            } => self.on_stop_sending(stream_id.0, *application_error_code)?,
+            Frame::MaxData(_) | Frame::MaxStreamData { .. } => self.flow_on_credit(f)?,
+            Frame::MaxStreams { bidi, max } => self.stream_ids.on_max_streams(*bidi, *max)?,
             _ => {}
         }
         Ok(())
@@ -2227,22 +2126,22 @@ mod reliability_tests {
         let mut oob: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
         let mut out = Vec::new();
         // In-order delivery.
-        crypto_accept(&mut off, &mut oob, 0, b"abc", &mut out);
+        crypto_accept(&mut off, &mut oob, 0, b"abc", &mut out, 64).unwrap();
         assert_eq!(out, b"abc");
         assert_eq!(off, 3);
         // Full duplicate is a no-op.
         out.clear();
-        crypto_accept(&mut off, &mut oob, 0, b"abc", &mut out);
+        crypto_accept(&mut off, &mut oob, 0, b"abc", &mut out, 64).unwrap();
         assert!(out.is_empty());
         assert_eq!(off, 3);
         // Out-of-order segment parks…
-        crypto_accept(&mut off, &mut oob, 6, b"ghi", &mut out);
+        crypto_accept(&mut off, &mut oob, 6, b"ghi", &mut out, 64).unwrap();
         assert!(out.is_empty());
         assert_eq!(oob.len(), 1);
         // …and an overlapping retransmit (full flight from
         // 0) trims the known prefix and pulls the parked
         // segment through.
-        crypto_accept(&mut off, &mut oob, 0, b"abcdefghi", &mut out);
+        crypto_accept(&mut off, &mut oob, 0, b"abcdefghi", &mut out, 64).unwrap();
         assert_eq!(out, b"defghi");
         assert_eq!(off, 9);
         assert!(oob.is_empty());

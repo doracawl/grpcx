@@ -496,9 +496,22 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   MAX_DATA, loss-recovered like the other control frames) only for
   bytes the application has read, so a reader that stops stops its
   peer within one window. A peer overrunning its credit fails the
-  connection with the new `Error::FlowControl`. Transport-parameter
-  bytes that do not decode leave flow control off for that direction,
-  as before.
+  connection with the new `Error::FlowControl`. An endpoint whose own
+  transport parameters are legacy opaque bytes keeps flow control off
+  and accepts opaque peer parameters, as before; an endpoint that
+  announces RFC parameters fails the handshake with
+  `Error::TransportParameter` when the peer's do not decode, including
+  any parameter id given twice.
+- Stream-count limits (RFC 9000 §4.6): `TransportParams` announces
+  `DEFAULT_MAX_STREAMS_BIDI` (128) and `DEFAULT_MAX_STREAMS_UNI` (16)
+  and re-grants them with MAX_STREAMS as peer streams are reclaimed. A
+  peer opening more is `Error::StreamLimit`; our streams past the
+  peer's limit hold their data until its MAX_STREAMS arrives.
+- Stream-state and final-size checks: frames on one of our stream ids
+  we never opened, or against a stream's direction, are
+  `Error::StreamState`; a RESET_STREAM or FIN that moves a final size,
+  or data past it, is `Error::FinalSize`; a RESET_STREAM final size
+  past the stream or connection window is `Error::FlowControl`.
 - `stream_send_capacity(sid)` — bytes a stream still accepts before its
   send buffer (queued plus unacknowledged) reaches the cap set by
   `set_stream_send_buffer` (default 256 KiB); `stream_send_credit(sid)`
@@ -510,6 +523,14 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   buffer, so a long-lived stream's memory stays flat.
 - Late or duplicate data for a peer stream that was already reaped is
   dropped instead of re-creating (and re-announcing) the stream.
+- Bytes the peer sends after a stream's entry is gone (late data, a
+  late RESET_STREAM, a RESET_STREAM for a stream never seen) are
+  counted against the connection window and their credit returned at
+  once, so a connection that cancels many streams no longer stalls.
+- Out-of-order stream and CRYPTO segments are merged where they overlap
+  or touch, so parked bytes never exceed the window; a peer leaving
+  more holes than one per KiB of window (at least 64; 256 for CRYPTO)
+  is refused with `Error::FlowControl`.
 
 ---
 

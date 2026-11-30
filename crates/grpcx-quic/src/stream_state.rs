@@ -1,6 +1,7 @@
 //! Per-stream send/receive buffers and the span helpers the
 //! connection uses for stream and CRYPTO reassembly.
 
+use crate::Error;
 use crate::connection::flow::StreamFlow;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -123,27 +124,41 @@ impl StreamState {
     }
 }
 
-/// Per-level CRYPTO receive reassembly: append the newly
-/// contiguous bytes (after trimming what the prefix already
-/// covers) to `out`, advancing `recv_offset`; park
-/// out-of-order segments in `oob` until the prefix reaches
-/// them. The TLS machine then consumes `out` in order.
+/// Offset-aware reassembly for CRYPTO and stream data:
+/// append the newly contiguous bytes (after trimming what the
+/// prefix already covers) to `out`, advancing `recv_offset`;
+/// park out-of-order segments in `oob` until the prefix
+/// reaches them.
+///
+/// Parked segments are merged where they overlap or touch,
+/// so their bytes stay within the span the sender may cover
+/// (the flow-control window for streams) and their count is
+/// the number of holes. A peer that leaves more than
+/// `max_parked` holes is refused, since each segment costs a
+/// map node and an allocation beyond its bytes.
+///
+/// # Errors
+/// [`Error::FlowControl`] past `max_parked` segments.
 pub(crate) fn crypto_accept(
     recv_offset: &mut u64,
     oob: &mut BTreeMap<u64, Vec<u8>>,
     offset: u64,
     data: &[u8],
     out: &mut Vec<u8>,
-) {
+    max_parked: usize,
+) -> Result<(), Error> {
     let end = offset + data.len() as u64;
     if end <= *recv_offset {
         // Entirely a duplicate.
-        return;
+        return Ok(());
     }
     if offset > *recv_offset {
         // A hole before this segment — park it.
-        oob.insert(offset, data.to_vec());
-        return;
+        park(oob, offset, data);
+        if oob.len() > max_parked {
+            return Err(Error::FlowControl);
+        }
+        return Ok(());
     }
     let skip = (*recv_offset - offset) as usize;
     out.extend_from_slice(&data[skip..]);
@@ -161,6 +176,44 @@ pub(crate) fn crypto_accept(
             *recv_offset = seg_end;
         }
     }
+    Ok(())
+}
+
+/// Park `[offset, offset + len)`, merged with every parked
+/// segment it overlaps or touches. Merging appends to the
+/// left segment's buffer, so each byte is copied a bounded
+/// number of times.
+fn park(oob: &mut BTreeMap<u64, Vec<u8>>, offset: u64, data: &[u8]) {
+    let end = offset + data.len() as u64;
+    let left = oob
+        .range(..=offset)
+        .next_back()
+        .map(|(&s, v)| (s, s + v.len() as u64))
+        .filter(|&(_, e)| e >= offset);
+    let (start, mut seg) = match left {
+        Some((_, e)) if e >= end => return,
+        Some((s, _)) => (s, oob.remove(&s).expect("found above")),
+        None => (offset, Vec::new()),
+    };
+    let mut cur = start + seg.len() as u64;
+    loop {
+        let next = oob
+            .range(cur..)
+            .next()
+            .map(|(&s, _)| s)
+            .filter(|&s| s <= end);
+        let stop = next.unwrap_or(end);
+        if stop > cur {
+            seg.extend_from_slice(&data[(cur - offset) as usize..(stop - offset) as usize]);
+        }
+        let Some(s) = next else {
+            break;
+        };
+        let v = oob.remove(&s).expect("found above");
+        cur = s + v.len() as u64;
+        seg.extend_from_slice(&v);
+    }
+    oob.insert(start, seg);
 }
 
 /// Merge inclusive-exclusive span `[start, end)` into a
@@ -180,6 +233,48 @@ pub(crate) fn merge_span(ranges: &mut Vec<(u64, u64)>, start: u64, end: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_out_of_order_segments_are_stored_once() {
+        let (mut off, mut oob, mut out) = (0u64, BTreeMap::new(), Vec::new());
+        let data: Vec<u8> = (0..=255).collect();
+        // the same 100-byte span sent 1000 times at shifting offsets
+        for i in 0..1000u64 {
+            let o = 10 + i % 50;
+            crypto_accept(
+                &mut off,
+                &mut oob,
+                o,
+                &data[o as usize..o as usize + 100],
+                &mut out,
+                64,
+            )
+            .expect("within the segment cap");
+        }
+        let stored: usize = oob.values().map(Vec::len).sum();
+        assert_eq!(stored, 149);
+        let mut spans: Vec<(u64, u64)> =
+            oob.iter().map(|(&s, v)| (s, s + v.len() as u64)).collect();
+        spans.dedup();
+        assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0));
+        // a covering segment fills the holes only, then the prefix pulls all through
+        crypto_accept(&mut off, &mut oob, 5, &data[5..200], &mut out, 64).unwrap();
+        crypto_accept(&mut off, &mut oob, 0, &data[..5], &mut out, 64).unwrap();
+        assert_eq!(out, &data[..200]);
+        assert!(oob.is_empty());
+    }
+
+    #[test]
+    fn a_peer_splitting_the_window_into_tiny_segments_is_refused() {
+        let (mut off, mut oob, mut out) = (0u64, BTreeMap::new(), Vec::new());
+        for i in 0..64u64 {
+            crypto_accept(&mut off, &mut oob, 2 + 2 * i, b"x", &mut out, 64).unwrap();
+        }
+        assert_eq!(
+            crypto_accept(&mut off, &mut oob, 1000, b"x", &mut out, 64),
+            Err(Error::FlowControl)
+        );
+    }
 
     #[test]
     fn a_stream_that_never_drains_drops_its_acknowledged_prefix() {

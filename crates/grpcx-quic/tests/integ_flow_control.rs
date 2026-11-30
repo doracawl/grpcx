@@ -4,12 +4,12 @@
 //! window bounds the sum over streams.
 
 use grpcx_crypto::TlsConfig;
-use grpcx_quic::{QuicConnection, StreamId, TransportParams};
+use grpcx_quic::{Error, QuicConnection, StreamId, TransportParams};
 use rcgen::{CertificateParams, KeyPair, PKCS_ED25519};
 
 const SERVER_NAME: &str = "loopback.example";
 
-fn established_pair(client_tp: Vec<u8>, server_tp: Vec<u8>) -> (QuicConnection, QuicConnection) {
+fn endpoints(client_tp: Vec<u8>, server_tp: Vec<u8>) -> (QuicConnection, QuicConnection) {
     let params = CertificateParams::new(vec![SERVER_NAME.to_string()]).expect("params");
     let kp = KeyPair::generate_for(&PKCS_ED25519).expect("kp");
     let cert = params.self_signed(&kp).expect("cert");
@@ -19,8 +19,13 @@ fn established_pair(client_tp: Vec<u8>, server_tp: Vec<u8>) -> (QuicConnection, 
     let mut client_cfg = TlsConfig::client();
     client_cfg.add_root_cert(&cert).expect("root");
     client_cfg.set_alpn(&[b"hq"]);
-    let mut client = QuicConnection::new_client(&client_cfg, SERVER_NAME, client_tp).expect("c");
-    let mut server = QuicConnection::new_server(&server_cfg, server_tp).expect("s");
+    let client = QuicConnection::new_client(&client_cfg, SERVER_NAME, client_tp).expect("c");
+    let server = QuicConnection::new_server(&server_cfg, server_tp).expect("s");
+    (client, server)
+}
+
+fn established_pair(client_tp: Vec<u8>, server_tp: Vec<u8>) -> (QuicConnection, QuicConnection) {
+    let (mut client, mut server) = endpoints(client_tp, server_tp);
     drive(&mut client, &mut server);
     assert!(client.is_established() && server.is_established());
     (client, server)
@@ -28,23 +33,33 @@ fn established_pair(client_tp: Vec<u8>, server_tp: Vec<u8>) -> (QuicConnection, 
 
 /// Deliver datagrams both ways until quiescent.
 fn drive(client: &mut QuicConnection, server: &mut QuicConnection) {
-    let mut to_server: Vec<Vec<u8>> = client.pump(None).expect("client idle");
-    let mut to_client: Vec<Vec<u8>> = Vec::new();
+    let to_server = client.pump(None).expect("client idle");
+    try_drive(client, server, to_server, Vec::new()).expect("loopback");
+}
+
+/// [`drive`] from datagrams already in flight; the first
+/// pump error of either side ends it.
+fn try_drive(
+    client: &mut QuicConnection,
+    server: &mut QuicConnection,
+    mut to_server: Vec<Vec<u8>>,
+    mut to_client: Vec<Vec<u8>>,
+) -> Result<(), Error> {
     for _ in 0..4096 {
         let mut next_server = Vec::new();
         let mut next_client = Vec::new();
         for dg in &to_client {
-            next_server.extend(client.pump(Some(dg)).expect("client pump"));
+            next_server.extend(client.pump(Some(dg))?);
         }
-        next_server.extend(client.pump(None).expect("client idle"));
+        next_server.extend(client.pump(None)?);
         for dg in &to_server {
-            next_client.extend(server.pump(Some(dg)).expect("server pump"));
+            next_client.extend(server.pump(Some(dg))?);
         }
-        next_client.extend(server.pump(None).expect("server idle"));
+        next_client.extend(server.pump(None)?);
         to_server = next_server;
         to_client = next_client;
         if to_server.is_empty() && to_client.is_empty() {
-            return;
+            return Ok(());
         }
     }
     panic!("loopback never went quiet");
@@ -175,4 +190,110 @@ fn a_reset_stream_gives_its_unread_bytes_back_to_the_connection() {
         drive(&mut client, &mut server);
     }
     assert_eq!(buffered(&server, b), STREAM as usize);
+}
+
+#[test]
+fn a_long_run_of_cancelled_streams_never_stalls_the_connection() {
+    const STREAM: u64 = 8 * 1024;
+    const CONN: u64 = 16 * 1024;
+    let tp = TransportParams::with_windows(STREAM, CONN).encode();
+    let (mut client, mut server) = established_pair(tp.clone(), tp);
+    // 300 calls: more than the 128 streams first allowed, and
+    // each leaves 6000 bytes in flight past the client's
+    // reclaim, far past the 16 KiB connection window
+    for _ in 0..300 {
+        let sid = client.open_bi();
+        client.write_stream(sid, b"req", false).expect("write");
+        drive(&mut client, &mut server);
+        assert_eq!(server.accept_bi(), Some(sid));
+        server
+            .write_stream(sid, &[9u8; 6000], false)
+            .expect("write");
+        let late = server.pump(None).expect("server");
+        assert!(!late.is_empty());
+        client.cancel_stream(sid, 0x10c);
+        client.close_stream(sid);
+        try_drive(&mut client, &mut server, Vec::new(), late).expect("late data");
+        for s in server.take_reset_streams() {
+            server.close_stream(StreamId(s));
+        }
+        drive(&mut client, &mut server);
+        client.take_reset_streams();
+    }
+    // a fresh call still gets its whole answer
+    let sid = client.open_bi();
+    client.write_stream(sid, b"req", false).expect("write");
+    drive(&mut client, &mut server);
+    assert_eq!(server.accept_bi(), Some(sid));
+    let (mut written, total) = (0, 256 * 1024);
+    let mut got = Vec::new();
+    for _ in 0..1000 {
+        fill(&mut server, sid, &mut written, total);
+        drive(&mut client, &mut server);
+        let mut chunk = Vec::new();
+        client.read_stream(sid, &mut chunk);
+        got.extend_from_slice(&chunk);
+        if got.len() == total {
+            break;
+        }
+    }
+    assert_eq!(got.len(), total);
+}
+
+#[test]
+fn streams_past_the_peer_limit_wait_for_max_streams() {
+    let client_tp = TransportParams::default().encode();
+    let server_tp = TransportParams {
+        initial_max_streams_bidi: 2,
+        ..TransportParams::default()
+    };
+    let (mut client, mut server) = established_pair(client_tp, server_tp.encode());
+    let sids: Vec<StreamId> = (0..6).map(|_| client.open_bi()).collect();
+    for (i, &sid) in sids.iter().enumerate() {
+        client
+            .write_stream(sid, &[i as u8; 100], true)
+            .expect("write");
+    }
+    let mut done = Vec::new();
+    for _ in 0..32 {
+        drive(&mut client, &mut server);
+        let mut open = Vec::new();
+        while let Some(sid) = server.accept_bi() {
+            open.push(sid);
+        }
+        assert!(open.len() <= 2, "{} streams open at once", open.len());
+        for sid in open {
+            let mut body = Vec::new();
+            assert_eq!(server.read_stream(sid, &mut body), (100, true));
+            server.close_stream(sid);
+            done.push(sid);
+        }
+        if done.len() == sids.len() {
+            break;
+        }
+    }
+    assert_eq!(done, sids);
+}
+
+#[test]
+fn undecodable_peer_parameters_fail_an_rfc_endpoint_only() {
+    let real = TransportParams::default().encode();
+    let handshake = |c: Vec<u8>, s: Vec<u8>| {
+        let (mut client, mut server) = endpoints(c, s);
+        let first = client.pump(None).expect("client hello");
+        try_drive(&mut client, &mut server, first, Vec::new())
+    };
+    assert_eq!(
+        handshake(real.clone(), b"grpcx-s".to_vec()),
+        Err(Error::TransportParameter)
+    );
+    assert_eq!(
+        handshake(b"grpcx-c".to_vec(), real.clone()),
+        Err(Error::TransportParameter)
+    );
+    // a duplicated unknown id is undecodable too
+    let mut dup = real.clone();
+    dup.extend_from_slice(&[0x21, 0x00, 0x21, 0x00]);
+    assert_eq!(handshake(real, dup), Err(Error::TransportParameter));
+    assert_eq!(handshake(b"grpcx-c".to_vec(), b"grpcx-s".to_vec()), Ok(()));
 }

@@ -23,6 +23,16 @@ pub const DEFAULT_STREAM_WINDOW: u64 = 1 << 20;
 /// Default connection receive window (bytes) for
 /// [`TransportParams::default`].
 pub const DEFAULT_CONNECTION_WINDOW: u64 = 16 << 20;
+/// Default number of bidirectional streams the peer may have
+/// open at once (re-granted with MAX_STREAMS as they close).
+pub const DEFAULT_MAX_STREAMS_BIDI: u64 = 128;
+/// Default number of unidirectional streams the peer may have
+/// open at once (HTTP/3 needs three).
+pub const DEFAULT_MAX_STREAMS_UNI: u64 = 16;
+
+/// RFC 9000 §4.6: a stream count above 2^60 cannot be encoded
+/// as a stream id.
+pub(crate) const MAX_STREAM_COUNT: u64 = 1 << 60;
 
 /// The flow-control transport parameters one endpoint
 /// announces. The credits a receiver announces are also the
@@ -56,7 +66,8 @@ impl Default for TransportParams {
 impl TransportParams {
     /// Every stream class gets `stream_window`, the
     /// connection gets `connection_window`; stream counts are
-    /// left at the varint maximum (not enforced by this stack).
+    /// [`DEFAULT_MAX_STREAMS_BIDI`] and
+    /// [`DEFAULT_MAX_STREAMS_UNI`].
     pub fn with_windows(stream_window: u64, connection_window: u64) -> Self {
         let s = stream_window.min(MAX_VARINT);
         TransportParams {
@@ -64,8 +75,8 @@ impl TransportParams {
             initial_max_stream_data_bidi_local: s,
             initial_max_stream_data_bidi_remote: s,
             initial_max_stream_data_uni: s,
-            initial_max_streams_bidi: 1 << 60,
-            initial_max_streams_uni: 1 << 60,
+            initial_max_streams_bidi: DEFAULT_MAX_STREAMS_BIDI,
+            initial_max_streams_uni: DEFAULT_MAX_STREAMS_UNI,
         }
     }
 
@@ -103,7 +114,8 @@ impl TransportParams {
     ///
     /// # Errors
     /// [`Error::BadConfig`] on a truncated entry, a value that
-    /// is not exactly one varint, or a repeated id.
+    /// is not exactly one varint, a stream count above 2^60,
+    /// or any id (known or not) given twice (§18.1).
     pub fn decode(mut buf: &[u8]) -> Result<Self, Error> {
         let mut p = TransportParams {
             initial_max_data: 0,
@@ -113,9 +125,10 @@ impl TransportParams {
             initial_max_streams_bidi: 0,
             initial_max_streams_uni: 0,
         };
-        let mut seen: u64 = 0;
+        let mut ids: Vec<u64> = Vec::new();
         while !buf.is_empty() {
             let id = read_varint(&mut buf).map_err(|_| Error::BadConfig)?;
+            ids.push(id);
             let len = read_varint(&mut buf).map_err(|_| Error::BadConfig)? as usize;
             if buf.len() < len {
                 return Err(Error::BadConfig);
@@ -133,14 +146,17 @@ impl TransportParams {
                 ID_INITIAL_MAX_STREAMS_UNI => &mut p.initial_max_streams_uni,
                 _ => continue,
             };
-            if seen & (1 << id) != 0 {
-                return Err(Error::BadConfig);
-            }
-            seen |= 1 << id;
             *slot = read_varint(&mut value).map_err(|_| Error::BadConfig)?;
             if !value.is_empty() {
                 return Err(Error::BadConfig);
             }
+        }
+        ids.sort_unstable();
+        if ids.windows(2).any(|w| w[0] == w[1])
+            || p.initial_max_streams_bidi > MAX_STREAM_COUNT
+            || p.initial_max_streams_uni > MAX_STREAM_COUNT
+        {
+            return Err(Error::BadConfig);
         }
         Ok(p)
     }
@@ -176,6 +192,15 @@ mod tests {
     #[test]
     fn rejects_duplicates_truncation_and_trailing_bytes() {
         assert!(TransportParams::decode(&[0x04, 0x01, 0x05, 0x04, 0x01, 0x06]).is_err());
+        // an unknown id given twice is a duplicate too
+        assert!(TransportParams::decode(&[0x21, 0x00, 0x04, 0x01, 0x05, 0x21, 0x00]).is_err());
+        assert!(TransportParams::decode(&[0x21, 0x00, 0x22, 0x00]).is_ok());
+        // a stream count above 2^60
+        let over = TransportParams {
+            initial_max_streams_uni: MAX_STREAM_COUNT + 1,
+            ..TransportParams::default()
+        };
+        assert!(TransportParams::decode(&over.encode()).is_err());
         assert!(TransportParams::decode(&[0x04, 0x05, 0x01]).is_err());
         assert!(TransportParams::decode(&[0x04, 0x02, 0x05, 0x00]).is_err());
         // legacy opaque bytes some callers still pass
