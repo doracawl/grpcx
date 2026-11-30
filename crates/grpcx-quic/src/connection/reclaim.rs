@@ -9,10 +9,20 @@
 //! window and stalls.
 
 use super::Connection;
-use super::flow::Reclaimed;
 use super::send_streams::recount;
 use super::stream_ids::is_local;
+use crate::initial::Side;
+use crate::stream_state::StreamState;
 use crate::{Error, StreamId};
+
+/// What is kept of a reclaimed stream until its final size.
+#[derive(Clone, Copy)]
+pub(crate) struct Reclaimed {
+    /// Bytes counted against the connection window so far.
+    pub(crate) counted: u64,
+    /// The stream's receive limit.
+    pub(crate) limit: u64,
+}
 
 impl Connection {
     /// STREAM / RESET_STREAM name a stream the peer sends on:
@@ -85,7 +95,7 @@ impl Connection {
         }
         if fin {
             self.flow.reclaimed.remove(&sid);
-            if rec.capped {
+            if is_local(self.side, sid) {
                 self.flow.reclaimed_ours -= 1;
             }
             self.stream_done(sid);
@@ -137,8 +147,22 @@ impl Connection {
     /// (empty) stream entry. Without this, long-lived
     /// connections accumulate one dead `StreamState` per
     /// RPC and every per-stream sweep degrades linearly.
+    ///
+    /// One of our bidirectional streams closed before anything
+    /// named it on the wire is cancelled instead (error code
+    /// 0): a higher id of ours going out later opens it for
+    /// the peer (RFC 9000 §3.2), and only STOP_SENDING makes
+    /// the peer end its side, so without it the stream's
+    /// record would never clear.
     pub fn close_stream(&mut self, stream: StreamId) {
         let side = self.side;
+        if let Some(st) = self.streams.get(&stream.0)
+            && unsent_bidi_of_ours(side, stream.0, st)
+        {
+            self.cancel_stream(stream, 0);
+            self.reap_pending = true;
+            return;
+        }
         if let Some(st) = self.streams.get_mut(&stream.0) {
             if st.reapable() {
                 self.reclaim_stream(stream.0);
@@ -167,50 +191,24 @@ impl Connection {
         if st.unfinal_counted {
             self.flow.closed_unfinal_ours -= 1;
         }
-        // the peer cannot send on one of ours it does not know:
-        // no record until a higher id of ours names it
-        let peer_sends = !is_local(side, sid) || (sid & 2 == 0 && st.opened);
+        // our bidirectional streams are reclaimed only once
+        // open on the wire (close_stream cancels the others)
+        let peer_sends = !is_local(side, sid) || sid & 2 == 0;
         if self.flow.local.is_some() && peer_sends && st.fin_offset.is_none() {
             st.fc.init(sid, side, &self.flow);
-            let capped = is_local(side, sid);
             self.flow.reclaimed.insert(
                 sid,
                 Reclaimed {
                     counted: st.fc.recv_highest,
                     limit: st.fc.recv_max,
-                    capped,
                 },
             );
-            if capped {
+            if is_local(side, sid) {
                 self.flow.reclaimed_ours += 1;
             }
             return;
         }
         self.stream_done(sid);
-    }
-
-    /// Our bidirectional `sid`, reclaimed before the peer
-    /// knew it, is now open for the peer because a higher id
-    /// of ours went out: remember it so bytes the peer sends
-    /// on it still return their credit. It does not count
-    /// toward the bound on our new streams: the peer need
-    /// never finish a stream it only knows implicitly, and
-    /// there are only as many as the application opened and
-    /// closed unsent.
-    pub(super) fn record_implicit(&mut self, sid: u64) {
-        if self.flow.local.is_none() {
-            return;
-        }
-        let mut fc = super::flow::StreamFlow::default();
-        fc.init(sid, self.side, &self.flow);
-        self.flow.reclaimed.insert(
-            sid,
-            Reclaimed {
-                counted: 0,
-                limit: fc.recv_max,
-                capped: false,
-            },
-        );
     }
 
     /// `sid` has no entry and a known final size: a peer
@@ -241,4 +239,10 @@ impl Connection {
         }
         self.reap_pending = self.streams.values().any(|st| st.closing);
     }
+}
+
+/// One of our bidirectional streams with nothing sent and
+/// nothing queued, neither reset nor yet named on the wire.
+fn unsent_bidi_of_ours(side: Side, sid: u64, st: &StreamState) -> bool {
+    is_local(side, sid) && sid & 2 == 0 && !st.opened && !st.reset_sent && st.reapable()
 }

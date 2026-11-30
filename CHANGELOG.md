@@ -544,9 +544,14 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
 - A cancelled stream of ours that is still held back (past the peer's
   stream limit, or waiting for final sizes) sends no RESET_STREAM /
   STOP_SENDING, which would open it on the wire; the frames wait until
-  the stream may open, and the entry stays until they have gone. A
-  stream of ours closed before anything named it on the wire leaves no
-  record.
+  the stream may open, and the entry stays until they have gone.
+- A bidirectional stream of ours closed before anything named it on
+  the wire is cancelled (RESET_STREAM and STOP_SENDING, error code 0)
+  instead of dropped: a higher id of ours going out later opens it for
+  the peer (RFC 9000 §3.2), and without STOP_SENDING a peer need never
+  end its side, so its record would never clear. Once the frames have
+  gone it counts like any stream of ours closed without the peer's
+  final size (below).
 - A reclaimed stream whose final size has not arrived keeps a record
   until it does, with no cap or eviction: a peer stream's count is
   re-granted only then. While 128 of our bidirectional streams that we
@@ -555,10 +560,6 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   them; live streams do not count, so how many run at once is limited
   only by the peer's MAX_STREAMS, and the records stay within 128 plus
   the streams the application keeps open.
-- A lower stream id of ours that the peer learns of only because a
-  higher one went out (RFC 9000 §3.2) keeps a record once reclaimed, so
-  data or a RESET_STREAM the peer sends on it still returns its
-  connection credit; such records do not hold back new streams.
 - Data or a RESET_STREAM for a recently reset stream that moves its
   final size is `Error::FinalSize`.
 

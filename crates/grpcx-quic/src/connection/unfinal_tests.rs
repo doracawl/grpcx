@@ -1,7 +1,7 @@
 //! Which of our streams count toward the bound on streams
-//! whose final size the peer withholds: only those we closed;
-//! and lower ids of ours the peer learns of implicitly still
-//! return the credit of bytes sent on them.
+//! whose final size the peer withholds: only those we closed,
+//! including those closed before anything named them (they
+//! are cancelled, so the peer ends its side too).
 
 use super::StreamBlocked;
 use super::held_stream_tests::{
@@ -102,24 +102,79 @@ fn a_live_stream_starts_counting_when_closed() {
 }
 
 #[test]
-fn bytes_on_a_stream_reclaimed_before_a_higher_one_went_out_return_their_credit() {
+fn a_stream_closed_before_anything_named_it_is_cancelled() {
     let mut c = client_with_peer_limit(1000);
     let a = c.open_bi();
-    let b = c.open_bi();
-    // closed before anything named it: no entry, no record
     c.close_stream(a);
+    // its entry stays until RESET_STREAM and STOP_SENDING go
+    assert!(c.streams.contains_key(&a.0));
+    c.reap_closed_streams();
+    assert!(c.streams.contains_key(&a.0));
+    let sent = sent_stream_ctrl(&mut c);
+    assert_eq!(sent.len(), 2);
+    assert!(
+        sent.iter()
+            .all(|f| super::send_streams::ctrl_stream(f) == Some(a.0))
+    );
+    // now open and closed: it counts until the peer's answer
+    c.reap_closed_streams();
     assert!(!c.streams.contains_key(&a.0));
-    assert!(c.flow.reclaimed.is_empty());
-    c.write_stream(b, b"x", false).unwrap();
-    assert_eq!(sent_spans(&mut c).len(), 1);
-    // stream 4 on the wire opens 0 for the peer, which sends on it
+    assert_eq!(c.flow.reclaimed_ours, 1);
     data(&mut c, a.0, 0, 10, false).unwrap();
     reset(&mut c, a.0, 30).unwrap();
     assert_eq!(c.flow.recv_highest, 30);
     assert_eq!(c.flow.recv_consumed, 30);
     assert!(c.flow.reclaimed.is_empty());
-    // the record never counted toward the bound on new streams
     assert_eq!(c.flow.reclaimed_ours, 0);
+}
+
+/// Open a stream and close it unsent, then send on a higher
+/// one and cancel it; the peer resets the higher one and, if
+/// `answer`, the lower one too.
+fn close_unsent_then_send_higher(c: &mut super::Connection, answer: bool) {
+    let a = c.open_bi();
+    c.close_stream(a);
+    let b = c.open_bi();
+    c.write_stream(b, b"x", false).unwrap();
+    drain_spans(c);
+    c.cancel_stream(b, 0);
+    sent_stream_ctrl(c);
+    // the peer answers only streams named on the wire
+    if c.streams[&b.0].opened {
+        reset(c, b.0, 0).unwrap();
+    }
+    if answer {
+        reset(c, a.0, 0).unwrap();
+    }
+    c.reap_closed_streams();
+}
+
+#[test]
+fn streams_closed_unsent_keep_the_records_bounded() {
+    let mut c = client_with_peer_limit(1 << 20);
+    for _ in 0..1000 {
+        close_unsent_then_send_higher(&mut c, false);
+        assert!(c.flow.reclaimed_ours + c.flow.closed_unfinal_ours <= DEFAULT_MAX_STREAMS_BIDI);
+        assert!(c.flow.reclaimed.len() as u64 <= DEFAULT_MAX_STREAMS_BIDI);
+    }
+    // the peer withheld every final size: the rest wait
+    assert_eq!(c.flow.reclaimed_ours, DEFAULT_MAX_STREAMS_BIDI);
+    let next = c.open_bi();
+    assert_eq!(
+        c.stream_blocked(next),
+        Some(StreamBlocked::PeerWithholdsFinalSizes)
+    );
+}
+
+#[test]
+fn streams_closed_unsent_clear_when_the_peer_answers() {
+    let mut c = client_with_peer_limit(1 << 20);
+    for _ in 0..1000 {
+        close_unsent_then_send_higher(&mut c, true);
+    }
+    assert!(c.flow.reclaimed.is_empty());
+    assert_eq!(c.flow.reclaimed_ours + c.flow.closed_unfinal_ours, 0);
+    assert!(c.streams.is_empty());
 }
 
 #[test]

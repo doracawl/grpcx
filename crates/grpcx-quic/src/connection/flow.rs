@@ -15,6 +15,7 @@
 //! window and the receive buffers stay bounded.
 
 use super::Connection;
+use super::reclaim::Reclaimed;
 use super::send_streams::recount;
 use super::stream_ids::is_local;
 use crate::frame::Frame;
@@ -57,8 +58,8 @@ pub(crate) struct ConnFlow {
     /// stream limits plus our own live streams and needs no
     /// eviction.
     pub(crate) reclaimed: BTreeMap<u64, Reclaimed>,
-    /// Entries of `reclaimed` for streams we opened on the
-    /// wire (those with `capped`).
+    /// Entries of `reclaimed` for streams of ours (each one
+    /// opened on the wire before it was reclaimed).
     pub(crate) reclaimed_ours: u64,
     /// Our bidirectional streams with an entry, open on the
     /// wire and closed by us, still without the peer's final
@@ -68,18 +69,6 @@ pub(crate) struct ConnFlow {
     /// the wire (0 before any): the peer may use every lower
     /// id of ours (RFC 9000 §3.2).
     pub(crate) opened_bi_end: u64,
-}
-
-/// What is kept of a reclaimed stream until its final size.
-#[derive(Clone, Copy)]
-pub(crate) struct Reclaimed {
-    /// Bytes counted against the connection window so far.
-    pub(crate) counted: u64,
-    /// The stream's receive limit.
-    pub(crate) limit: u64,
-    /// One of ours that counts toward the bound on new
-    /// streams; not one the peer only knows implicitly.
-    pub(crate) capped: bool,
 }
 
 impl ConnFlow {

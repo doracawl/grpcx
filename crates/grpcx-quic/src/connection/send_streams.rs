@@ -87,8 +87,9 @@ impl Connection {
 
     /// A frame naming our stream `sid` goes out or comes in:
     /// it is open for the peer, and for a bidirectional one so
-    /// is every lower id of ours (RFC 9000 §3.2); those already
-    /// reclaimed get a record. Each id is visited once.
+    /// is every lower id of ours (RFC 9000 §3.2). Each id is
+    /// visited once; every lower one still has its entry, as
+    /// only streams open on the wire are reclaimed.
     pub(super) fn mark_open(&mut self, sid: u64) {
         let side = self.side;
         if sid & 2 != 0 {
@@ -103,12 +104,9 @@ impl Connection {
         };
         let mut id = self.flow.opened_bi_end.max(first);
         while id <= sid {
-            match self.streams.get_mut(&id) {
-                Some(st) => {
-                    st.opened = true;
-                    recount(side, id, st, &mut self.flow.closed_unfinal_ours);
-                }
-                None => self.record_implicit(id),
+            if let Some(st) = self.streams.get_mut(&id) {
+                st.opened = true;
+                recount(side, id, st, &mut self.flow.closed_unfinal_ours);
             }
             id += 4;
         }

@@ -239,10 +239,14 @@ fn a_stream_cancelled_while_held_sends_nothing_and_adds_no_record() {
 }
 
 #[test]
-fn a_stream_closed_before_it_opens_leaves_no_record() {
-    let mut c = client_with_peer_limit(1000);
+fn a_stream_closed_while_held_waits_with_its_cancel() {
+    let (mut c, ours) = client_owed_final_sizes();
     let sid = c.open_bi();
     c.close_stream(sid);
-    assert!(!c.streams.contains_key(&sid.0));
-    assert!(c.flow.reclaimed.is_empty());
+    c.reap_closed_streams();
+    assert!(c.streams.contains_key(&sid.0));
+    assert!(sent_stream_ctrl(&mut c).is_empty());
+    assert_eq!(c.flow.reclaimed_ours, DEFAULT_MAX_STREAMS_BIDI);
+    reset(&mut c, ours[0].0, 0).unwrap();
+    assert_eq!(sent_stream_ctrl(&mut c).len(), 2);
 }
