@@ -982,6 +982,10 @@ negotiation.
 
 ## grpcx-wt — Unreleased (browser WebTransport)
 
+### Fixed
+- `Session::close_stream` also forgets a stream that was reset before
+  its prefix arrived or before it was accepted.
+
 ### Changed
 - Bidirectional streams open with the `0x41` signal
   (`write_wt_bidi_prefix` / `read_wt_bidi_prefix`); uni streams keep

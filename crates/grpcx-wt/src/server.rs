@@ -58,12 +58,31 @@ impl Session {
     }
 
     /// Release a stream of this session once both directions are
-    /// done (finished, reset or stopped); without it the stream's
-    /// state and its count against the peer's limit stay.
+    /// done (finished, reset or stopped), whether or not it was
+    /// classified or accepted yet; without it the stream's state
+    /// and its count against the peer's limit stay.
     pub fn close_stream(&mut self, h3: &mut grpcx_h3::Connection, sid: grpcx_quic::StreamId) {
         self.unread_bi.remove(&sid.0);
         self.unread_uni.remove(&sid.0);
+        // a stream reset before its prefix arrived, or before
+        // the application accepted it, goes too
+        self.unclassified_bi.remove(&sid.0);
+        self.unclassified_uni.remove(&sid.0);
+        self.pending_peer_bi.retain(|&s| s != sid.0);
+        self.pending_peer_uni.retain(|&s| s != sid.0);
         h3.close_stream_raw(sid);
+    }
+
+    /// Peer streams this session still tracks (unclassified,
+    /// unaccepted or holding unread bytes). Diagnostics.
+    #[doc(hidden)]
+    pub fn tracked_streams(&self) -> usize {
+        self.unclassified_bi.len()
+            + self.unclassified_uni.len()
+            + self.pending_peer_bi.len()
+            + self.pending_peer_uni.len()
+            + self.unread_bi.len()
+            + self.unread_uni.len()
     }
 
     /// `true` once the peer sent `DRAIN_WEBTRANSPORT_SESSION`.
