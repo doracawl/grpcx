@@ -199,10 +199,8 @@ fn compress_blocks(state: &mut [u32; 5], blocks: &[u8]) {
     }
     #[cfg(not(all(target_arch = "aarch64", target_feature = "sha2")))]
     {
-        for block in blocks.chunks_exact(64) {
-            let mut buf = [0u8; 64];
-            buf.copy_from_slice(block);
-            process_block(state, &buf);
+        for block in blocks.as_chunks::<64>().0 {
+            process_block(state, block);
         }
     }
 }
@@ -479,13 +477,10 @@ mod aarch64_sha {
 #[doc(hidden)]
 pub fn sha1_scalar_oracle(data: &[u8]) -> [u8; 20] {
     let mut state = H0;
-    let mut chunks = data.chunks_exact(64);
-    for block in &mut chunks {
-        let mut buf = [0u8; 64];
-        buf.copy_from_slice(block);
-        process_block(&mut state, &buf);
+    let (blocks, rem) = data.as_chunks::<64>();
+    for block in blocks {
+        process_block(&mut state, block);
     }
-    let rem = chunks.remainder();
 
     let bit_len = (data.len() as u64).wrapping_mul(8);
     let mut last = [0u8; 128];
@@ -498,10 +493,8 @@ pub fn sha1_scalar_oracle(data: &[u8]) -> [u8; 20] {
         last[120..128].copy_from_slice(&bit_len.to_be_bytes());
         128
     };
-    for block in last[..total].chunks_exact(64) {
-        let mut buf = [0u8; 64];
-        buf.copy_from_slice(block);
-        process_block(&mut state, &buf);
+    for block in last[..total].as_chunks::<64>().0 {
+        process_block(&mut state, block);
     }
 
     let mut out = [0u8; 20];
@@ -517,8 +510,8 @@ pub fn sha1_scalar_oracle(data: &[u8]) -> [u8; 20] {
 
 fn process_block(state: &mut [u32; 5], block: &[u8; 64]) {
     let mut w = [0u32; 80];
-    for (i, chunk) in block.chunks_exact(4).enumerate().take(16) {
-        w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
+        w[i] = u32::from_be_bytes(*chunk);
     }
     for t in 16..80 {
         w[t] = (w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16]).rotate_left(1);

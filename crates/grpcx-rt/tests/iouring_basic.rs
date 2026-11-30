@@ -73,6 +73,32 @@ fn ring_new_sqpoll_then_nop() {
     }
 }
 
+/// A SQPOLL thread that has gone idle sleeps until woken;
+/// `submit_and_wait` must wake it, or the wait below never
+/// completes. A 1 ms idle time and a 50 ms pause make sure
+/// the thread is asleep when the entry is published.
+#[test]
+fn ring_sqpoll_wait_wakes_idle_thread() {
+    let mut ring = match UringRing::new_sqpoll(8, 0, 1) {
+        Ok(r) => r,
+        Err(e)
+            if e.kind() == IoErrorKind::BackendUnavailable
+                || e.kind() == IoErrorKind::PermissionDenied =>
+        {
+            eprintln!("SQPOLL unavailable on this kernel — skipped ({e:?})");
+            return;
+        }
+        Err(other) => panic!("unexpected SQPOLL failure: {other:?}"),
+    };
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    ring.push_sqe(&grpcx_io::Sqe::nop(0x1D1E))
+        .expect("push_sqe");
+    let _ = ring.submit_and_wait(1, 1).expect("submit_and_wait");
+    let mut seen = None;
+    drain_cqes(&mut ring, |c| seen = Some(c));
+    assert_eq!(seen.expect("one CQE").user_data, 0x1D1E);
+}
+
 /// Linked send pair on a `socketpair`: byte sequence
 /// from the two sends must arrive in submission order on
 /// the peer end, and both CQEs must carry the byte

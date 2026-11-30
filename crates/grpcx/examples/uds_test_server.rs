@@ -6,8 +6,6 @@
 //! method shapes the TS test exercises, and serves until
 //! SIGINT / SIGTERM.
 
-#![cfg(feature = "transport-uds")]
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

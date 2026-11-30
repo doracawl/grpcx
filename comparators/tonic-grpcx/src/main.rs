@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+// tonic-build generated code returns tonic::Status, whose size is fixed upstream
+#[allow(clippy::result_large_err)]
 pub mod echo {
     tonic::include_proto!("echo.v1");
 }

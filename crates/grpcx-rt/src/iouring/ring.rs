@@ -74,9 +74,9 @@ impl UringRing {
     }
 
     /// Submit and block in the kernel until `min_complete`
-    /// CQEs are available. The SQPOLL fast path does not
-    /// participate here — `min_complete > 0` always needs
-    /// a real syscall.
+    /// CQEs are available. Always a real syscall; on a
+    /// SQPOLL ring it also wakes a polling thread that has
+    /// gone idle.
     #[inline]
     pub fn submit_and_wait(&self, to_submit: u32, min_complete: u32) -> grpcx_io::IoResult<i32> {
         self.inner.submit_and_wait(to_submit, min_complete)

@@ -126,15 +126,9 @@ impl ClientRing {
         // poller.
         let ring = UringRing::new(RING_ENTRIES).ok()?;
 
-        let mut buf = Vec::with_capacity(RECV_BUF_CAP);
-        // SAFETY: capacity == RECV_BUF_CAP from
-        // `with_capacity`; the parser only ever touches
-        // `buf[head..tail]`, and we only update `tail`
-        // after a successful kernel write into the
-        // window past `tail`.
-        unsafe {
-            buf.set_len(RECV_BUF_CAP);
-        }
+        // zeroed once per connection: slicing uninitialised
+        // bytes for the kernel's recv target is undefined
+        let buf = vec![0u8; RECV_BUF_CAP];
 
         Some(Self {
             ring,

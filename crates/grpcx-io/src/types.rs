@@ -461,9 +461,12 @@ mod tests {
         let a = IoError::new(IoErrorKind::Interrupted, 4);
         let b = a; // Copy
         assert_eq!(a, b);
-        // Clone returns the same value; call via the trait so clippy
-        // doesn't flag the explicit `.clone()` on a Copy type.
-        let c = Clone::clone(&a);
+        // a generic caller exercises the Clone impl itself; a direct
+        // `.clone()` on a Copy type is a lint error
+        fn clone_of<T: Clone>(v: &T) -> T {
+            v.clone()
+        }
+        let c = clone_of(&a);
         assert_eq!(a, c);
         let d = IoError::new(IoErrorKind::Interrupted, 9);
         assert_ne!(a, d);

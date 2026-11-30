@@ -133,21 +133,9 @@ impl Conn {
             },
         };
 
-        // Pre-size the receive buffer to capacity. The
-        // bytes past `tail` are uninitialised until the
-        // kernel writes them; we never read past `tail`,
-        // so the uninit window is safe.
-        let mut buf = Vec::with_capacity(RECV_BUF_CAP);
-        // SAFETY: capacity == RECV_BUF_CAP from
-        // `with_capacity`; setting the length over the
-        // raw allocation exposes uninit bytes that the
-        // kernel will overwrite before we read them
-        // (the parser only ever touches
-        // `buf[head..tail]`, and we only update `tail`
-        // after a successful recv).
-        unsafe {
-            buf.set_len(RECV_BUF_CAP);
-        }
+        // zeroed once per connection: slicing uninitialised
+        // bytes for the kernel's recv target is undefined
+        let buf = vec![0u8; RECV_BUF_CAP];
 
         // Pool of `RING_ENTRIES` reusable send-scratch
         // buffers. Each slot starts empty; capacity

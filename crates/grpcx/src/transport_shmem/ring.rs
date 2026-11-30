@@ -194,7 +194,7 @@ impl Ring {
     /// push pays a cross-core `Acquire`-load of
     /// `reader_pos`. Retained for unary callers where the
     /// throughput hot loop doesn't exist; throughput
-    /// callers should use [`push_cached`].
+    /// callers should use [`Self::push_cached`].
     ///
     /// # Errors
     ///
@@ -242,7 +242,7 @@ impl Ring {
     /// consumer owns `cached_wpos` and reads it without
     /// atomics on the hot path; only when it shows Empty
     /// does this function `Acquire`-load the true
-    /// `writer_pos`. Pairs with [`push_cached`] on the
+    /// `writer_pos`. Pairs with [`Self::push_cached`] on the
     /// producer side to eliminate the per-frame cross-core
     /// transfer of the position cache lines.
     ///
@@ -291,7 +291,7 @@ impl Ring {
     /// borrowed slice pointing directly at the slot's
     /// payload bytes in shared memory. The caller MUST
     /// finish reading the slice before calling
-    /// [`advance_reader`]; the next push by the producer
+    /// [`Self::advance_reader`]; the next push by the producer
     /// will overwrite that slot.
     ///
     /// Used by [`crate::ShmemConnection::call_server_streaming_view`]
@@ -330,7 +330,7 @@ impl Ring {
     }
 
     /// Release the slot most recently returned by
-    /// [`pop_view_cached`]. After this call, the borrowed
+    /// [`Self::pop_view_cached`]. After this call, the borrowed
     /// payload slice is logically invalidated — the
     /// producer may overwrite the slot. Single-consumer.
     pub fn advance_reader(&self) {
