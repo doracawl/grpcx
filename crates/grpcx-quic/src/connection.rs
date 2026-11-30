@@ -37,10 +37,13 @@ use grpcx_crypto::quic_handshake::{QuicEndpoint, QuicKeyChange, QuicKeys, QuicVe
 pub use crate::cc::CongestionAlgorithm;
 use flow::ConnFlow;
 pub use flow::DEFAULT_STREAM_SEND_BUFFER;
+pub use send_streams::StreamBlocked;
 use stream_ids::StreamIds;
 
 mod cancel;
 pub(crate) mod flow;
+#[cfg(test)]
+mod held_stream_tests;
 #[cfg(test)]
 mod hostile_tests;
 mod reclaim;
@@ -936,10 +939,7 @@ impl Connection {
     /// Open a new locally-initiated bidirectional stream. Returns
     /// the assigned stream id.
     pub fn open_bi(&mut self) -> StreamId {
-        let sid = self.next_local_bi_stream_id;
-        self.next_local_bi_stream_id += 4;
-        self.streams.insert(sid, StreamState::default());
-        StreamId(sid)
+        self.open_local(false)
     }
 
     /// Open a new locally-initiated unidirectional stream. Returns
@@ -948,10 +948,7 @@ impl Connection {
     /// L4 1.1.0 addition for L5 (`grpcx-h3`)'s control + QPACK
     /// uni-streams.
     pub fn open_uni(&mut self) -> StreamId {
-        let sid = self.next_local_uni_stream_id;
-        self.next_local_uni_stream_id += 4;
-        self.streams.insert(sid, StreamState::default());
-        StreamId(sid)
+        self.open_local(true)
     }
 
     /// Pop the next peer-initiated unidirectional stream id we've
@@ -1040,7 +1037,7 @@ impl Connection {
     /// RPC and every per-stream sweep degrades linearly.
     pub fn close_stream(&mut self, stream: StreamId) {
         if let Some(st) = self.streams.get_mut(&stream.0) {
-            let drained = st.fully_acked();
+            let drained = st.reapable();
             if drained {
                 self.reclaim_stream(stream.0);
             } else {
@@ -1677,7 +1674,7 @@ impl Connection {
                 application_error_code,
             } => self.on_stop_sending(stream_id.0, *application_error_code)?,
             Frame::MaxData(_) | Frame::MaxStreamData { .. } => self.flow_on_credit(f)?,
-            Frame::MaxStreams { bidi, max } => self.stream_ids.on_max_streams(*bidi, *max)?,
+            Frame::MaxStreams { bidi, max } => self.on_max_streams(*bidi, *max)?,
             _ => {}
         }
         Ok(())

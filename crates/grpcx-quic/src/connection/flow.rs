@@ -170,6 +170,7 @@ impl Connection {
             }
             Err(_) => return Err(Error::TransportParameter),
         };
+        self.note_streams_blocked();
         Ok(())
     }
 
@@ -184,6 +185,7 @@ impl Connection {
         }
         let side = self.side;
         let st = self.streams.entry(sid).or_default();
+        st.opened = true;
         st.fc.init(sid, side, &self.flow);
         check_final_size(st.fin_offset, st.fc.recv_highest, end, fin)?;
         if end <= st.fc.recv_highest {
@@ -281,8 +283,12 @@ impl Connection {
     /// refuses bytes; callers that want backpressure stop
     /// writing at zero. When the peer stops reading, its
     /// credit runs out, nothing more leaves, and this reaches
-    /// zero.
+    /// zero. It is also zero while the stream is held back
+    /// ([`stream_blocked`](Self::stream_blocked)).
     pub fn stream_send_capacity(&self, stream: StreamId) -> usize {
+        if self.stream_blocked(stream).is_some() {
+            return 0;
+        }
         let held = self
             .streams
             .get(&stream.0)

@@ -59,6 +59,7 @@ mod wire;
 pub use connection::CongestionAlgorithm;
 pub use connection::Connection as QuicConnection;
 pub use connection::DEFAULT_STREAM_SEND_BUFFER;
+pub use connection::StreamBlocked;
 pub use frame::{EcnCounts, Frame, decode_frame, encode_frame, frame_varint_len};
 pub use initial::{
     Side, build_initial_packet, build_initial_packet_with_initial_dcid, parse_initial_packet,

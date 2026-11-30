@@ -3,8 +3,10 @@
 //!
 //! The limit we announce is a window: each peer stream we
 //! reclaim re-grants one once its final size is known, in
-//! MAX_STREAMS steps of half the window. The limit the peer announces holds back the data
-//! of our streams past it until a MAX_STREAMS raises it.
+//! MAX_STREAMS steps of half the window. The limit the peer
+//! announces holds back our streams past it until a
+//! MAX_STREAMS raises it; meanwhile we send STREAMS_BLOCKED
+//! once per limit value (§19.14).
 
 use crate::Error;
 use crate::frame::Frame;
@@ -47,6 +49,11 @@ pub(crate) struct StreamIds {
     closed: [u64; 2],
     /// Streams the peer lets us open in total.
     peer_max: [u64; 2],
+    /// The peer's limits are known (before that nothing of
+    /// ours goes out, and no STREAMS_BLOCKED either).
+    peer_known: bool,
+    /// The peer limit our last STREAMS_BLOCKED named.
+    blocked_at: [Option<u64>; 2],
 }
 
 impl StreamIds {
@@ -61,6 +68,8 @@ impl StreamIds {
             local_window: window,
             closed: [0; 2],
             peer_max: [0; 2],
+            peer_known: false,
+            blocked_at: [None; 2],
         }
     }
 
@@ -126,6 +135,27 @@ impl StreamIds {
         self.peer_max = peer.map_or([u64::MAX; 2], |p| {
             [p.initial_max_streams_bidi, p.initial_max_streams_uni]
         });
+        self.peer_known = true;
+    }
+
+    pub(crate) fn peer_known(&self) -> bool {
+        self.peer_known
+    }
+
+    /// The STREAMS_BLOCKED to send when our ids of `sid`'s
+    /// kind, opened up to `next` (exclusive), pass the peer's
+    /// limit and no STREAMS_BLOCKED named that limit yet.
+    pub(crate) fn blocked(&mut self, sid: u64, next: u64) -> Option<Frame> {
+        let k = kind(sid);
+        let limit = self.peer_max[k];
+        if !self.peer_known || next >> 2 <= limit || self.blocked_at[k] == Some(limit) {
+            return None;
+        }
+        self.blocked_at[k] = Some(limit);
+        Some(Frame::StreamsBlocked {
+            bidi: k == 0,
+            stream_limit: limit,
+        })
     }
 
     /// MAX_STREAMS from the peer.

@@ -142,7 +142,8 @@ impl Connection {
         let Some(mut st) = self.streams.remove(&sid) else {
             return;
         };
-        let peer_sends = !(is_local(side, sid) && sid & 2 != 0);
+        // the peer cannot send on one of ours it never saw: no record
+        let peer_sends = !is_local(side, sid) || (sid & 2 == 0 && st.opened);
         if self.flow.local.is_some() && peer_sends && st.fin_offset.is_none() {
             st.fc.init(sid, side, &self.flow);
             self.flow
@@ -176,7 +177,7 @@ impl Connection {
         let done: alloc::vec::Vec<u64> = self
             .streams
             .iter()
-            .filter(|(_, st)| st.closing && st.fully_acked())
+            .filter(|(_, st)| st.closing && st.reapable())
             .map(|(&sid, _)| sid)
             .collect();
         for sid in done {

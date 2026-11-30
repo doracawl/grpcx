@@ -66,6 +66,10 @@ pub(crate) struct StreamState {
     /// The peer reset their send side (RESET_STREAM
     /// received): recv state dropped, late data ignored.
     pub(crate) peer_reset: bool,
+    /// A frame naming the stream has gone out or come in, so
+    /// the peer may know it (for one of our streams: it is
+    /// open on the wire).
+    pub(crate) opened: bool,
     /// Flow-control credit both ways.
     pub(crate) fc: StreamFlow,
 }
@@ -83,6 +87,12 @@ impl StreamState {
         self.send_is_empty()
             && self.acked_cursor == self.pending_send.len()
             && (!self.sent_fin || self.fin_acked)
+    }
+    /// The entry may go: everything acknowledged, and no
+    /// RESET_STREAM still waiting to open the stream (the
+    /// entry is what lets that frame wait for its turn).
+    pub(crate) fn reapable(&self) -> bool {
+        self.fully_acked() && (self.opened || !self.reset_sent)
     }
     /// Record `[start, end)` (stream offsets) as
     /// acknowledged; advance the contiguous prefix and

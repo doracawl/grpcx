@@ -514,8 +514,13 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   past the stream or connection window is `Error::FlowControl`.
 - `stream_send_capacity(sid)` — bytes a stream still accepts before its
   send buffer (queued plus unacknowledged) reaches the cap set by
-  `set_stream_send_buffer` (default 256 KiB); `stream_send_credit(sid)`
-  — credit left from the peer.
+  `set_stream_send_buffer` (default 256 KiB), zero while the stream is
+  held back; `stream_send_credit(sid)` — credit left from the peer.
+- `stream_blocked(sid)` — why one of our streams cannot send yet:
+  `StreamBlocked::PeerStreamLimit` (past the peer's MAX_STREAMS) or
+  `StreamBlocked::PeerWithholdsFinalSizes` (see below). While the
+  peer's limit blocks a stream we send STREAMS_BLOCKED, once per limit
+  value (RFC 9000 §19.14).
 
 ### Fixed
 - A stream written faster than it is acknowledged no longer keeps its
@@ -536,15 +541,25 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   past the contiguous prefix per encryption level and in at most 256
   segments; a frame beyond that or past 2^62 - 1 fails the connection
   with the new `Error::CryptoBufferExceeded` (RFC 9000 §7.5).
-- A cancelled stream of ours that the peer's stream limit still holds
-  back no longer sends RESET_STREAM / STOP_SENDING with an id past that
-  limit; the frames wait for the peer's MAX_STREAMS.
+- A cancelled stream of ours that is still held back (past the peer's
+  stream limit, or waiting for final sizes) sends no RESET_STREAM /
+  STOP_SENDING, which would open it on the wire; the frames wait until
+  the stream may open, and the entry stays until they have gone. A
+  stream of ours closed before anything named it on the wire leaves no
+  record.
 - A reclaimed stream whose final size has not arrived keeps a record
   until it does, with no cap or eviction: a peer stream's count is
-  re-granted only then, and our new streams wait while 128 of ours lack
-  the peer's final size, so the records stay within the stream limits.
+  re-granted only then. At most 128 of our bidirectional streams are
+  open on the wire without the peer's final size (live or reclaimed);
+  a new one waits until the peer finishes or resets one of them, so
+  the records stay bounded whatever the peer's MAX_STREAMS.
 - Data or a RESET_STREAM for a recently reset stream that moves its
   final size is `Error::FinalSize`.
+
+### Known limitations
+- A stream held back waits as long as the peer keeps it so; there is
+  no time limit that closes the connection. Callers see the wait
+  through `stream_blocked` and a zero `stream_send_capacity`.
 
 ### Changed
 - `Error` is `#[non_exhaustive]`: this release adds variants to it, and
