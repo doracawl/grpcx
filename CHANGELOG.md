@@ -35,6 +35,14 @@ pipelines or the v2 wire pipelines transparently.
   of by peer address, and starts a connection only on a client Initial
   of at least 1200 bytes (at most 4096 connections).
 
+### Fixed
+
+- The `grpcx/ws-mux` server answers a WebSocket upgrade without
+  `Sec-WebSocket-Extensions` or `Sec-WebSocket-Protocol`. It used to
+  echo the client's offers, so a browser that offered
+  `permessage-deflate` sent compressed messages the server could not
+  read.
+
 ### Changed
 
 - The `grpcx/h3` transport announces RFC 9000 transport parameters
@@ -43,6 +51,12 @@ pipelines or the v2 wire pipelines transparently.
 
 ### Added
 
+- **`@grpcx/web`** (`ts/packages/grpcx-web`) — the browser client:
+  WebTransport first, WebSocket (`grpcx/ws-mux`) fallback, all four
+  call shapes, send backpressure, deadlines and cancellation, no
+  runtime dependencies.
+- SPEC: the gRPC mapping over WebTransport (one bidirectional stream
+  per call carrying `grpcx/tcp-mux` records).
 - **`transport-uds`** feature — AF_UNIX same-host transport.
   - `UdsConnection::connect(path, authority)` + the four
     `call_unary` / `call_server_streaming` /
