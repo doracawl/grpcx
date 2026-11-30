@@ -128,28 +128,47 @@ fn rendezvous_round_trip_with_4_byte_handshake() {
     };
     assert_eq!(observed_rev, reverse);
 
-    // Wake fds round-trip (one byte each direction).
-    use std::io::{Read, Write};
+    // Wake fds round-trip, one notification each direction.
     let mut server_signal_writer = std::fs::File::from(server.signal_fd);
     let mut client_wait_reader = std::fs::File::from(client.wait_fd);
-    server_signal_writer
-        .write_all(&[0xaa])
-        .expect("server signal");
-    let mut buf = [0u8; 1];
-    client_wait_reader
-        .read_exact(&mut buf)
-        .expect("client wait");
-    assert_eq!(buf, [0xaa]);
+    wake_send(&mut server_signal_writer, 0xaa);
+    assert_eq!(wake_recv(&mut client_wait_reader), 0xaa);
 
     let mut client_signal_writer = std::fs::File::from(client.signal_fd);
     let mut server_wait_reader = std::fs::File::from(server.wait_fd);
-    client_signal_writer
-        .write_all(&[0x55])
-        .expect("client signal");
-    server_wait_reader
-        .read_exact(&mut buf)
-        .expect("server wait");
-    assert_eq!(buf, [0x55]);
+    wake_send(&mut client_signal_writer, 0x55);
+    assert_eq!(wake_recv(&mut server_wait_reader), 0x55);
+}
+
+// a Linux wake fd is an eventfd, which only takes 8-byte counter
+// writes; elsewhere it is a pipe carrying single bytes
+#[cfg(target_os = "linux")]
+fn wake_send(fd: &mut std::fs::File, v: u8) {
+    use std::io::Write;
+    fd.write_all(&u64::from(v).to_ne_bytes())
+        .expect("wake signal");
+}
+
+#[cfg(target_os = "linux")]
+fn wake_recv(fd: &mut std::fs::File) -> u8 {
+    use std::io::Read;
+    let mut buf = [0u8; 8];
+    fd.read_exact(&mut buf).expect("wake wait");
+    u8::try_from(u64::from_ne_bytes(buf)).expect("one notification")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn wake_send(fd: &mut std::fs::File, v: u8) {
+    use std::io::Write;
+    fd.write_all(&[v]).expect("wake signal");
+}
+
+#[cfg(not(target_os = "linux"))]
+fn wake_recv(fd: &mut std::fs::File) -> u8 {
+    use std::io::Read;
+    let mut buf = [0u8; 1];
+    fd.read_exact(&mut buf).expect("wake wait");
+    buf[0]
 }
 
 #[test]
