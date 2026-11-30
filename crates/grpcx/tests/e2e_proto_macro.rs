@@ -220,17 +220,29 @@ fn listen_and_connect_on_real_udp_sockets() {
             .unwrap();
     });
 
-    // Client: two lines to a typed call.
-    let mut conn = grpcx::ConnectedChannel::connect_h3(&addr, &client_cfg, SERVER_NAME).unwrap();
-    let mut ctx = CallContext::default();
-    let resp = GreeterClient::say_hello(
-        &mut conn,
-        &mut ctx,
-        &HelloReq {
-            name: "socket".to_string(),
-        },
-    )
-    .unwrap();
+    // The server thread may not have bound yet, and UDP only reports
+    // that at the first call (an ICMP port-unreachable surfacing as
+    // ECONNREFUSED). Retry connect and first call on a fresh socket
+    // until the server answers: the old socket keeps the queued error.
+    let mut tries = 0;
+    let (mut conn, ctx, resp) = loop {
+        let mut ctx = CallContext::default();
+        let attempt = grpcx::ConnectedChannel::connect_h3(&addr, &client_cfg, SERVER_NAME)
+            .and_then(|mut conn| {
+                let req = HelloReq {
+                    name: "socket".to_string(),
+                };
+                GreeterClient::say_hello(&mut conn, &mut ctx, &req).map(|r| (conn, r))
+            });
+        match attempt {
+            Ok((conn, resp)) => break (conn, ctx, resp),
+            Err(_) if tries < 200 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => panic!("connect+call: {e:?}"),
+        }
+    };
     assert_eq!(resp.greeting, "hello, socket");
     assert!(
         ctx.trailing()
