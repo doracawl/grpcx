@@ -1,14 +1,17 @@
 // UDP router for QUIC servers (`listen_h3`, `listen_wt`).
 //
 // One socket, many connections, demultiplexed by destination
-// connection id (RFC 9000 §5.2), not by peer address: an
-// address can carry several connections and a connection can
-// change address. A long-header packet names its id
-// explicitly; a short-header packet carries one of ours, whose
-// length is fixed at `LOCAL_CID_LEN`. A new connection starts
-// only on a client Initial in a datagram of at least 1200
-// bytes (RFC 9000 §14.1); it is reachable by the client's
-// original id and by the id we picked, until its task ends.
+// connection id (RFC 9000 §5.2), not by peer address: one
+// address can carry several connections. A long-header packet
+// names its id explicitly; a short-header packet carries one of
+// ours, whose length is fixed at `LOCAL_CID_LEN`. A new
+// connection starts only on a client Initial in a datagram of
+// at least 1200 bytes (RFC 9000 §14.1); it is reachable by the
+// client's original id and by the id we picked until its task
+// ends, and the task tells the router so. Connections do not
+// migrate: a connection's replies go to the address of its
+// first datagram, though packets for its ids are taken from
+// any address.
 
 use crate::RpcError;
 use alloc::sync::Arc;
@@ -17,6 +20,7 @@ use core::future::Future;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use grpcx_quic::{ConnectionId, LOCAL_CID_LEN};
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// Live connections one router serves at most; Initials past
 /// it are dropped until connections end.
@@ -25,6 +29,30 @@ const MAX_CONNECTIONS: usize = 4096;
 /// (QUIC loss recovery owns a drop).
 const INBOX_DEPTH: usize = 256;
 const MIN_INITIAL_DATAGRAM: usize = 1200;
+/// Longest the router parks on a quiet socket: datagrams wake
+/// it at once, so this bounds only stop-flag latency and how
+/// soon ended connections leave the table.
+const PARK: core::time::Duration = core::time::Duration::from_millis(100);
+/// Longest a connection task parks between pumps when no QUIC
+/// timer is due sooner (stop-flag latency).
+const TASK_PARK_MAX_US: u64 = 100_000;
+
+/// Router counters, for tests and diagnostics.
+#[derive(Default)]
+pub(crate) struct RouterStats {
+    /// Connections with a live table entry.
+    pub(crate) conns: AtomicUsize,
+    /// Connection ids routed (two per connection).
+    pub(crate) routes: AtomicUsize,
+}
+
+/// How long a connection task may park: until its next QUIC
+/// timer (µs on its pump clock), at most `TASK_PARK_MAX_US`,
+/// at least 1 ms.
+pub(crate) fn task_park(next_wakeup_us: Option<u64>, now_us: u64) -> core::time::Duration {
+    let us = next_wakeup_us.map_or(TASK_PARK_MAX_US, |t| t.saturating_sub(now_us));
+    core::time::Duration::from_micros(us.clamp(1_000, TASK_PARK_MAX_US))
+}
 
 /// Everything a connection task needs: its inbox, a socket
 /// handle to reply on, the peer, and the id picked for it.
@@ -65,7 +93,20 @@ pub(crate) fn route_key(dg: &[u8]) -> Option<(ConnectionId, bool)> {
 /// Bind `addr` and route datagrams until `stop` flips true.
 /// `start` turns a new connection into its task (or `None` to
 /// refuse it); tasks run on a `grpcx_rt::Runtime`.
-pub(crate) fn serve<F, Fut>(addr: &str, stop: &AtomicBool, mut start: F) -> Result<(), RpcError>
+pub(crate) fn serve<F, Fut>(addr: &str, stop: &AtomicBool, start: F) -> Result<(), RpcError>
+where
+    F: FnMut(Accepted) -> Option<Fut>,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    serve_with(addr, stop, &RouterStats::default(), start)
+}
+
+pub(crate) fn serve_with<F, Fut>(
+    addr: &str,
+    stop: &AtomicBool,
+    stats: &RouterStats,
+    mut start: F,
+) -> Result<(), RpcError>
 where
     F: FnMut(Accepted) -> Option<Fut>,
     Fut: Future<Output = ()> + Send + 'static,
@@ -82,6 +123,7 @@ where
         .map_err(|_| RpcError::Transport("rt: runtime init failed"))?;
     let task_stop = Arc::new(AtomicBool::new(false));
     let live = Arc::new(AtomicUsize::new(0));
+    let ended: Arc<Mutex<Vec<u64>>> = Arc::default();
     let mut table = Table::default();
     let mut buf = vec![0u8; 65535];
     #[cfg(any(
@@ -93,55 +135,59 @@ where
     let mut parker: Option<crate::transport_common::FdParker> = None;
 
     while !stop.load(Ordering::Relaxed) {
+        for n in core::mem::take(&mut *ended.lock().expect("ended list")) {
+            table.remove(n);
+        }
         let mut progressed = false;
         loop {
-            match sock.recv_from(&mut buf) {
-                Ok((n, from)) => {
-                    progressed = true;
-                    let dg = &buf[..n];
-                    let Some((key, initial)) = route_key(dg) else {
-                        continue;
-                    };
-                    if table.deliver(&key, dg) {
-                        continue;
-                    }
-                    if !initial || n < MIN_INITIAL_DATAGRAM || table.conns >= MAX_CONNECTIONS {
-                        continue;
-                    }
-                    let cid = grpcx_quic::random_cid()
-                        .map_err(|_| RpcError::Transport("quic: no randomness"))?;
-                    let (tx, rx) = grpcx_rt::channel(INBOX_DEPTH);
-                    let accepted = Accepted {
-                        rx,
-                        sock: sock
-                            .try_clone()
-                            .map_err(|_| RpcError::Transport("udp: clone failed"))?,
-                        peer: from,
-                        cid,
-                        stop: Arc::clone(&task_stop),
-                    };
-                    let Some(fut) = start(accepted) else {
-                        continue;
-                    };
-                    let _ = tx.try_send(dg.to_vec());
-                    table.insert([key, cid], tx);
-                    let live = Arc::clone(&live);
-                    live.fetch_add(1, Ordering::AcqRel);
-                    rt.spawn(async move {
-                        fut.await;
-                        live.fetch_sub(1, Ordering::AcqRel);
-                    });
-                }
+            let (n, from) = match sock.recv_from(&mut buf) {
+                Ok(r) => r,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(_) => {
                     task_stop.store(true, Ordering::Relaxed);
                     return Err(RpcError::Transport("udp: recv failed"));
                 }
+            };
+            progressed = true;
+            let dg = &buf[..n];
+            let Some((key, initial)) = route_key(dg) else {
+                continue;
+            };
+            if table.deliver(&key, dg)
+                || !initial
+                || n < MIN_INITIAL_DATAGRAM
+                || table.conns >= MAX_CONNECTIONS
+            {
+                continue;
             }
+            let cid =
+                grpcx_quic::random_cid().map_err(|_| RpcError::Transport("quic: no randomness"))?;
+            let (tx, rx) = grpcx_rt::channel(INBOX_DEPTH);
+            let accepted = Accepted {
+                rx,
+                sock: sock
+                    .try_clone()
+                    .map_err(|_| RpcError::Transport("udp: clone failed"))?,
+                peer: from,
+                cid,
+                stop: Arc::clone(&task_stop),
+            };
+            let Some(fut) = start(accepted) else {
+                continue;
+            };
+            let _ = tx.try_send(dg.to_vec());
+            let id = table.insert([key, cid], tx);
+            let (live, ended) = (Arc::clone(&live), Arc::clone(&ended));
+            live.fetch_add(1, Ordering::AcqRel);
+            rt.spawn(async move {
+                fut.await;
+                ended.lock().expect("ended list").push(id);
+                live.fetch_sub(1, Ordering::AcqRel);
+            });
         }
+        stats.conns.store(table.conns, Ordering::Relaxed);
+        stats.routes.store(table.by_id.len(), Ordering::Relaxed);
         if !progressed {
-            // Quiet socket: park in the reactor for one stall
-            // slice (bounds stop-flag latency to ~500 µs).
             #[cfg(any(
                 target_os = "linux",
                 target_os = "macos",
@@ -154,7 +200,7 @@ where
                     parker = Some(crate::transport_common::FdParker::new(sock.as_raw_fd())?);
                 }
                 if let Some(p) = parker.as_mut() {
-                    p.park(crate::transport_common::PARK_SLICE)?;
+                    p.park(PARK)?;
                 }
             }
             #[cfg(not(any(
@@ -178,8 +224,9 @@ where
     Ok(())
 }
 
-/// Connection id → inbox. Each connection holds two ids; a
-/// send into a closed inbox removes both.
+/// Connection id → inbox. Each connection holds two ids; both
+/// go when its task reports the end (or a send finds the inbox
+/// closed first).
 #[derive(Default)]
 struct Table {
     by_id: HashMap<ConnectionId, (u64, grpcx_rt::Sender<Vec<u8>>)>,
@@ -188,12 +235,23 @@ struct Table {
 }
 
 impl Table {
-    fn insert(&mut self, keys: [ConnectionId; 2], tx: grpcx_rt::Sender<Vec<u8>>) {
+    fn insert(&mut self, keys: [ConnectionId; 2], tx: grpcx_rt::Sender<Vec<u8>>) -> u64 {
         let n = self.next;
         self.next += 1;
         self.conns += 1;
         for k in keys {
             self.by_id.insert(k, (n, tx.clone()));
+        }
+        n
+    }
+
+    /// Drop connection `n`'s ids (and its inbox with any queued
+    /// datagrams).
+    fn remove(&mut self, n: u64) {
+        let before = self.by_id.len();
+        self.by_id.retain(|_, v| v.0 != n);
+        if self.by_id.len() < before {
+            self.conns -= 1;
         }
     }
 
@@ -207,8 +265,7 @@ impl Table {
             Ok(()) | Err(grpcx_rt::TrySendError::Full(_)) => true,
             Err(grpcx_rt::TrySendError::Closed(_)) => {
                 let n = *n;
-                self.by_id.retain(|_, v| v.0 != n);
-                self.conns -= 1;
+                self.remove(n);
                 false
             }
         }
@@ -271,3 +328,7 @@ mod tests {
         assert!(!t.deliver(&id(2), b"z"));
     }
 }
+
+#[cfg(all(test, feature = "transport-wt"))]
+#[path = "quic_router_tests.rs"]
+mod wt_tests;

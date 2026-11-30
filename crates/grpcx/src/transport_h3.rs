@@ -586,6 +586,19 @@ impl ServerConn {
         self.conn.pump_at(incoming, now_us).map_err(map_h3)
     }
 
+    /// Server handshake bound (µs), see
+    /// `QuicConnection::set_handshake_timeout_us`.
+    #[cfg(test)]
+    pub(crate) fn set_handshake_timeout_us(&mut self, timeout_us: u64) {
+        self.conn.set_handshake_timeout_us(timeout_us);
+    }
+
+    /// How long the connection's task may park.
+    pub(crate) fn park_hint(&self) -> core::time::Duration {
+        let now_us = self.epoch.elapsed().as_micros() as u64;
+        crate::quic_router::task_park(self.conn.next_deadline_us(), now_us)
+    }
+
     /// Set the QUIC 1-RTT plaintext budget per datagram —
     /// see [`Channel::set_datagram_budget`](crate::Channel::set_datagram_budget).
     pub fn set_datagram_budget(&mut self, plaintext_budget: usize) {
@@ -769,7 +782,7 @@ impl ConnectedChannel {
 /// go straight out — the router only ever reads.
 /// Exits on conn error: one bad conn kills its task, not
 /// the server (the TCP-serve lesson).
-async fn drive_h3_conn(
+pub(crate) async fn drive_h3_conn(
     mut conn: ServerConn,
     rx: grpcx_rt::Receiver<alloc::vec::Vec<u8>>,
     sock: std::net::UdpSocket,
@@ -818,10 +831,9 @@ async fn drive_h3_conn(
             idle += 1;
             grpcx_rt::yield_now().await;
         } else {
-            // Park on the inbox; the 5 ms cap bounds both
-            // stop-flag latency and conn timer cadence
-            // (PTO / keepalive run off pump(None)).
-            match grpcx_rt::timeout(core::time::Duration::from_millis(5), rx.recv()).await {
+            // Park on the inbox until the next QUIC timer
+            // (PTO / keepalive / deadlines run off pump(None)).
+            match grpcx_rt::timeout(conn.park_hint(), rx.recv()).await {
                 Ok(Some(dg)) => {
                     last_inbound = std::time::Instant::now();
                     let Ok(outs) = conn.pump(Some(&dg)) else {

@@ -38,6 +38,15 @@ pipelines or the v2 wire pipelines transparently.
   one.
 
 ### Changed (WebTransport)
+- The QUIC router removes a connection's ids as soon as its task ends
+  (they used to stay until another datagram for them arrived), parks
+  up to 100 ms on a quiet socket instead of 500 µs, and connection
+  tasks park until their next QUIC deadline (at most 100 ms) instead
+  of every 5 ms. Connections do not migrate: replies go to the address
+  of the first datagram.
+- `listen_wt` connections announce and enforce a 30 s
+  `max_idle_timeout`, with a keepalive after 10 s of quiet, and a call
+  reset before the server accepted its stream leaves no state.
 - `listen_h3` routes datagrams to connections by connection id instead
   of by peer address, and starts a connection only on a client Initial
   of at least 1200 bytes (at most 4096 connections).

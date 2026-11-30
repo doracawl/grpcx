@@ -17,6 +17,11 @@ use grpcx_h3::{Connection as H3Connection, RequestStream, Settings};
 use grpcx_quic::{ConnectionId, QuicConnection, StreamId, TransportParams};
 use grpcx_wt::Session;
 
+/// Idle bound announced as `max_idle_timeout` and enforced.
+const IDLE_TIMEOUT_MS: u64 = 30_000;
+/// Quiet-link probe interval, well inside the idle bound.
+const KEEPALIVE_US: u64 = 10_000_000;
+
 /// Application side of one WebTransport session. `poll` runs
 /// after every pump of the connection; it must not block.
 pub trait WtHandler: Send + 'static {
@@ -69,9 +74,16 @@ impl WtSessionIo<'_> {
     }
 
     /// Streams whose life ended by reset or stop-sending since
-    /// the last call.
+    /// the last call; the session has already released them
+    /// (they will not be accepted later).
     pub fn take_resets(&mut self) -> Vec<u64> {
-        self.h3.take_raw_resets()
+        let ended = self.h3.take_raw_resets();
+        for &sid in &ended {
+            // a reset stream may still sit unclassified or
+            // unaccepted in the session
+            self.session.close_stream(self.h3, StreamId(sid));
+        }
+        ended
     }
 }
 
@@ -93,9 +105,9 @@ impl<H: WtHandler> WtConn<H> {
         path: &[u8],
         handler: H,
     ) -> Result<Self, RpcError> {
-        let quic =
-            QuicConnection::new_server_with_cid(tls, TransportParams::default().encode(), cid)
-                .map_err(|_| RpcError::Transport("quic server construction failed"))?;
+        let params = TransportParams::default().encode_with_max_idle_timeout(IDLE_TIMEOUT_MS);
+        let quic = QuicConnection::new_server_with_cid(tls, params, cid)
+            .map_err(|_| RpcError::Transport("quic server construction failed"))?;
         let settings = Settings {
             enable_connect_protocol: true,
             h3_datagram: true,
@@ -104,7 +116,9 @@ impl<H: WtHandler> WtConn<H> {
         };
         let mut conn = H3Connection::new_server(quic, settings)
             .map_err(|_| RpcError::Transport("h3: server construction failed"))?;
-        conn.set_link_liveness_us(u64::MAX, u64::MAX);
+        // a browser session ends when its page goes away; probe a
+        // quiet link and drop it once nothing comes back
+        conn.set_link_liveness_us(KEEPALIVE_US, IDLE_TIMEOUT_MS * 1_000);
         conn.track_raw_resets();
         Ok(Self {
             conn,
@@ -116,7 +130,7 @@ impl<H: WtHandler> WtConn<H> {
         })
     }
 
-    fn pump(&mut self, incoming: Option<&[u8]>) -> Result<Vec<Vec<u8>>, RpcError> {
+    pub(crate) fn pump(&mut self, incoming: Option<&[u8]>) -> Result<Vec<Vec<u8>>, RpcError> {
         let now_us = self.epoch.elapsed().as_micros() as u64;
         self.conn
             .pump_at(incoming, now_us)
@@ -125,7 +139,7 @@ impl<H: WtHandler> WtConn<H> {
 
     /// Answer CONNECTs and run the handler. `Ok(false)` once the
     /// session closed.
-    fn service(&mut self) -> Result<bool, RpcError> {
+    pub(crate) fn service(&mut self) -> Result<bool, RpcError> {
         let h3 = |_| RpcError::Transport("h3: request error");
         while let Some(rs) = self.conn.accept_request().map_err(h3)? {
             self.requests.push(rs);
@@ -161,6 +175,16 @@ impl<H: WtHandler> WtConn<H> {
         };
         self.handler.poll(&mut io)?;
         Ok(true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn handler_mut(&mut self) -> &mut H {
+        &mut self.handler
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_streams(&self) -> usize {
+        self.session.as_ref().map_or(0, Session::tracked_streams)
     }
 
     /// Server shutdown: drain, then close the session.
@@ -209,9 +233,10 @@ pub(crate) async fn drive_wt_conn<H: WtHandler>(mut c: WtConn<H>, a: crate::quic
             idle += 1;
             grpcx_rt::yield_now().await;
         } else {
-            // park on the inbox; the 5 ms cap bounds stop-flag
-            // latency and the connection timer cadence
-            match grpcx_rt::timeout(core::time::Duration::from_millis(5), a.rx.recv()).await {
+            // park on the inbox until the next QUIC timer
+            let now_us = c.epoch.elapsed().as_micros() as u64;
+            let park = crate::quic_router::task_park(c.conn.next_deadline_us(), now_us);
+            match grpcx_rt::timeout(park, a.rx.recv()).await {
                 Ok(Some(dg)) => {
                     let Ok(outs) = c.pump(Some(&dg)) else { return };
                     send(outs);

@@ -41,6 +41,11 @@ impl RpcOverWt {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn calls_len(&self) -> usize {
+        self.calls.len()
+    }
+
     /// Feed what arrived on `sid` and collect any response.
     fn advance(&mut self, sid: u64, io: &mut WtSessionIo<'_>) -> Result<(), RpcError> {
         let call = self.calls.get_mut(&sid).expect("caller walks live calls");
@@ -76,11 +81,6 @@ impl RpcOverWt {
 
 impl WtHandler for RpcOverWt {
     fn poll(&mut self, io: &mut WtSessionIo<'_>) -> Result<(), RpcError> {
-        for sid in io.take_resets() {
-            if self.calls.remove(&sid).is_some() {
-                io.close(sid);
-            }
-        }
         while let Some(sid) = io.accept_bi() {
             self.calls.insert(
                 sid,
@@ -92,6 +92,11 @@ impl WtHandler for RpcOverWt {
                     peer_fin: false,
                 },
             );
+        }
+        // after accepting: a stream reset in the same round is
+        // in `calls` by now; the session already released it
+        for sid in io.take_resets() {
+            self.calls.remove(&sid);
         }
         let sids: Vec<u64> = self.calls.keys().copied().collect();
         for sid in sids {
