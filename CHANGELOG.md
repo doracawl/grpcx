@@ -19,6 +19,12 @@ transports carrying wire format v2, plus a `RpcChannel` trait that
 lets generated client stubs ride either the existing v1 mux-frame
 pipelines or the v2 wire pipelines transparently.
 
+### Changed
+
+- The `grpcx/h3` transport announces RFC 9000 transport parameters
+  (`TransportParams::default()`), so its QUIC connections run with
+  stream and connection flow control.
+
 ### Added
 
 - **`transport-uds`** feature — AF_UNIX same-host transport.
@@ -474,6 +480,36 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   payload as a second stream write (one copy instead of three);
   receive-side fast path streams DATA payloads straight into the
   body buffer.
+
+---
+
+## grpcx-quic — Unreleased (flow control)
+
+### Added
+- Stream and connection flow control (RFC 9000 §4). Credit comes from
+  RFC 9000 §18 transport parameters: `TransportParams` encodes and
+  decodes the flow-control subset (`initial_max_data`,
+  `initial_max_stream_data_*`, `initial_max_streams_*`), with
+  `TransportParams::with_windows(stream, connection)` and a default of
+  1 MiB per stream and 16 MiB per connection. The sender never exceeds
+  the peer's credit; the receiver re-grants credit (MAX_STREAM_DATA /
+  MAX_DATA, loss-recovered like the other control frames) only for
+  bytes the application has read, so a reader that stops stops its
+  peer within one window. A peer overrunning its credit fails the
+  connection with the new `Error::FlowControl`. Transport-parameter
+  bytes that do not decode leave flow control off for that direction,
+  as before.
+- `stream_send_capacity(sid)` — bytes a stream still accepts before its
+  send buffer (queued plus unacknowledged) reaches the cap set by
+  `set_stream_send_buffer` (default 256 KiB); `stream_send_credit(sid)`
+  — credit left from the peer.
+
+### Fixed
+- A stream written faster than it is acknowledged no longer keeps its
+  acknowledged prefix: the send buffer drops it once it is half the
+  buffer, so a long-lived stream's memory stays flat.
+- Late or duplicate data for a peer stream that was already reaped is
+  dropped instead of re-creating (and re-announcing) the stream.
 
 ---
 

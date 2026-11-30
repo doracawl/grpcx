@@ -36,6 +36,10 @@ use grpcx_crypto::TlsConfig;
 use grpcx_crypto::quic_handshake::{QuicEndpoint, QuicKeyChange, QuicKeys, QuicVersion};
 
 pub use crate::cc::CongestionAlgorithm;
+pub use flow::DEFAULT_STREAM_SEND_BUFFER;
+use flow::{ConnFlow, PeerStreamIds};
+
+pub(crate) mod flow;
 use crate::cc::{cubic_k_ms, cubic_window};
 use crate::stream_state::{StreamState, crypto_accept, merge_span};
 use crate::wire::*;
@@ -271,6 +275,10 @@ pub struct Connection {
 
     /// Handshake completion flag (1-RTT keys installed + TLS done).
     established: bool,
+
+    /// Flow control (RFC 9000 §4) — see `flow`.
+    flow: ConnFlow,
+    peer_stream_ids: PeerStreamIds,
 }
 
 /// RFC 9002 §6.1.1 kPacketThreshold — a packet this many
@@ -352,11 +360,13 @@ impl Connection {
         let our_cid = cid_from_bytes(&hash_bytes(server_name.as_bytes(), 0xc1_e7_71))?;
         let initial_dcid = hash_bytes(server_name.as_bytes(), 0x5e_77_e7).to_vec();
         let peer_cid = cid_from_bytes(&initial_dcid)?;
+        let flow = ConnFlow::new(&transport_params);
         let endpoint =
             QuicEndpoint::new_client(tls, QuicVersion::V1, server_name, transport_params)
                 .map_err(|_| Error::BadCrypto)?;
         Ok(Self::new(
             endpoint,
+            flow,
             Side::Client,
             initial_dcid,
             our_cid,
@@ -368,10 +378,12 @@ impl Connection {
     pub fn new_server(tls: &TlsConfig, transport_params: Vec<u8>) -> Result<Self, Error> {
         // Server's CIDs land once the client's first Initial
         // arrives. Bootstrap with zero-length placeholders.
+        let flow = ConnFlow::new(&transport_params);
         let endpoint = QuicEndpoint::new_server(tls, QuicVersion::V1, transport_params)
             .map_err(|_| Error::BadCrypto)?;
         Ok(Self::new(
             endpoint,
+            flow,
             Side::Server,
             Vec::new(),
             empty_cid(),
@@ -381,6 +393,7 @@ impl Connection {
 
     fn new(
         endpoint: QuicEndpoint,
+        flow: ConnFlow,
         side: Side,
         initial_dcid: Vec<u8>,
         our_cid: ConnectionId,
@@ -463,6 +476,8 @@ impl Connection {
             outbound_datagrams: Vec::new(),
             inbound_datagrams: Vec::new(),
             established: false,
+            flow,
+            peer_stream_ids: PeerStreamIds::default(),
         }
     }
 
@@ -594,8 +609,16 @@ impl Connection {
             // A closing stream is reaped only once fully
             // ACKNOWLEDGED (not merely on the wire) — the
             // buffer is the retransmit source until then.
-            self.streams
-                .retain(|_, st| !(st.closing && st.fully_acked()));
+            let done: Vec<u64> = self
+                .streams
+                .iter()
+                .filter(|(_, st)| st.closing && st.fully_acked())
+                .map(|(&sid, _)| sid)
+                .collect();
+            for sid in done {
+                self.flow_release_unread(sid);
+                self.streams.remove(&sid);
+            }
             self.reap_pending = self.streams.values().any(|st| st.closing);
         }
         Ok(out)
@@ -1004,7 +1027,9 @@ impl Connection {
                 out.extend_from_slice(&st.recv_buf);
                 st.recv_buf.clear();
             }
-            (n, st.recv_fin)
+            let fin = st.recv_fin;
+            self.flow_on_read(stream.0, n);
+            (n, fin)
         } else {
             (0, false)
         }
@@ -1020,6 +1045,7 @@ impl Connection {
         if let Some(st) = self.streams.get_mut(&stream.0) {
             let drained = st.fully_acked();
             if drained {
+                self.flow_release_unread(stream.0);
                 self.streams.remove(&stream.0);
             } else {
                 // Queued data not yet on the wire (or not
@@ -1040,6 +1066,7 @@ impl Connection {
     /// peer's answering RESET_STREAM lands. No-op for
     /// unknown sids (call already complete).
     pub fn cancel_stream(&mut self, stream: StreamId, error_code: u64) {
+        self.flow_release_unread(stream.0);
         let Some(st) = self.streams.get_mut(&stream.0) else {
             return;
         };
@@ -1320,6 +1347,7 @@ impl Connection {
     /// `allow_pure_ack` (the idle-pump batch tail). Every
     /// ack-eliciting packet is recorded for loss recovery.
     fn build_one_rtt_datagram(&mut self, allow_pure_ack: bool) -> Result<Option<Vec<u8>>, Error> {
+        self.resolve_peer_params();
         let keys = self.one_rtt_keys.as_ref();
         let Some(keys) = keys else {
             return Ok(None);
@@ -1406,6 +1434,7 @@ impl Connection {
             }
         }
 
+        let side = self.side;
         for (sid, st) in self.streams.iter_mut() {
             if !cc_open {
                 break;
@@ -1424,7 +1453,12 @@ impl Connection {
                 continue;
             }
             let room = self.one_rtt_plaintext_budget - (packet.len() - header_len) - FRAME_OVERHEAD;
-            let take = st.send_pending_len().min(room);
+            st.fc.init(*sid, side, &self.flow);
+            let credit = st.fc.send_room(st.sent_offset).min(self.flow.send_room());
+            let take = st
+                .send_pending_len()
+                .min(room)
+                .min(usize::try_from(credit).unwrap_or(usize::MAX));
             // Cursor advance — no front-drain, no tail
             // memmove (see the `send_cursor` field note).
             // The queue slice encodes straight into the
@@ -1450,6 +1484,7 @@ impl Connection {
             )?;
             st.send_cursor += take;
             st.sent_offset += take as u64;
+            self.flow.sent += take as u64;
             if fin {
                 st.fin_sent_on_wire = true;
             }
@@ -1655,7 +1690,7 @@ impl Connection {
                     cursor = &cursor[cursor.len()..];
                     d
                 };
-                self.accept_stream_data(sid, offset, data, fin);
+                self.accept_stream_data(sid, offset, data, fin)?;
             } else {
                 let f = decode_frame(&mut cursor)?;
                 if !matches!(f, Frame::Ack { .. } | Frame::Padding) {
@@ -1680,23 +1715,33 @@ impl Connection {
     /// inevitable), park out-of-order segments until the
     /// contiguous prefix catches up. FIN is honored only
     /// once the prefix reaches the final size.
-    fn accept_stream_data(&mut self, sid: u64, offset: u64, data: &[u8], fin: bool) {
+    fn accept_stream_data(
+        &mut self,
+        sid: u64,
+        offset: u64,
+        data: &[u8],
+        fin: bool,
+    ) -> Result<(), Error> {
         // Late in-flight data for a reset stream is
         // dropped, not re-registered (eager cancel, 1.9).
         if self.recently_reset.contains(&sid) {
-            return;
+            return Ok(());
         }
         if let Some(st) = self.streams.get(&sid)
             && st.peer_reset
         {
-            return;
+            return Ok(());
         }
         let is_new = !self.streams.contains_key(&sid);
         if is_new {
+            if !self.admit_new_stream(sid)? {
+                return Ok(());
+            }
             self.note_peer_initiated(sid);
         }
-        let st = self.streams.entry(sid).or_default();
         let end = offset + data.len() as u64;
+        self.flow_on_recv(sid, end)?;
+        let st = self.streams.entry(sid).or_default();
         if fin {
             st.fin_offset = Some(end);
         }
@@ -1727,6 +1772,26 @@ impl Connection {
         if st.fin_offset == Some(st.recv_offset) {
             st.recv_fin = true;
         }
+        Ok(())
+    }
+
+    /// Data for a stream id with no entry: `false` when the id
+    /// belonged to a stream already reaped (late duplicate).
+    fn admit_new_stream(&mut self, sid: u64) -> Result<bool, Error> {
+        let ours = (sid & 1)
+            == match self.side {
+                Side::Client => 0,
+                Side::Server => 1,
+            };
+        if ours {
+            let next = if sid & 2 != 0 {
+                self.next_local_uni_stream_id
+            } else {
+                self.next_local_bi_stream_id
+            };
+            return Ok(sid >= next);
+        }
+        self.peer_stream_ids.admit(sid)
     }
 
     fn dispatch_frames(
@@ -1774,7 +1839,7 @@ impl Connection {
                 data,
                 fin,
             } => {
-                self.accept_stream_data(stream_id.0, *offset, data, *fin);
+                self.accept_stream_data(stream_id.0, *offset, data, *fin)?;
             }
             Frame::Ack {
                 largest_acked,
@@ -1797,7 +1862,12 @@ impl Connection {
                 // `recv_datagram`.
                 self.inbound_datagrams.push(data.clone());
             }
-            Frame::ResetStream { stream_id, .. } => {
+            Frame::ResetStream {
+                stream_id,
+                final_size,
+                ..
+            } => {
+                self.flow_on_reset(stream_id.0, *final_size);
                 self.on_peer_reset_stream(stream_id.0);
             }
             Frame::StopSending {
@@ -1806,6 +1876,7 @@ impl Connection {
             } => {
                 self.on_stop_sending(stream_id.0, *application_error_code);
             }
+            Frame::MaxData(_) | Frame::MaxStreamData { .. } => self.flow_on_credit(f),
             _ => {}
         }
         Ok(())

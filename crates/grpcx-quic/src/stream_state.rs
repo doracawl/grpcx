@@ -1,8 +1,12 @@
 //! Per-stream send/receive buffers and the span helpers the
 //! connection uses for stream and CRYPTO reassembly.
 
+use crate::connection::flow::StreamFlow;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+
+/// Acknowledged-prefix size worth compacting away.
+const COMPACT_MIN: usize = 64 * 1024;
 
 #[derive(Default)]
 pub(crate) struct StreamState {
@@ -61,6 +65,8 @@ pub(crate) struct StreamState {
     /// The peer reset their send side (RESET_STREAM
     /// received): recv state dropped, late data ignored.
     pub(crate) peer_reset: bool,
+    /// Flow-control credit both ways.
+    pub(crate) fc: StreamFlow,
 }
 
 impl StreamState {
@@ -100,6 +106,18 @@ impl StreamState {
             self.base_offset += self.pending_send.len() as u64;
             self.pending_send.clear();
             self.send_cursor = 0;
+            self.acked_cursor = 0;
+        }
+        // A stream that never fully drains (a long-lived duplex
+        // stream written faster than it is acknowledged) would
+        // otherwise keep its acknowledged prefix forever: drop
+        // it once it is at least half the buffer, so the
+        // memmove stays amortised O(1) per byte.
+        if self.acked_cursor >= COMPACT_MIN && self.acked_cursor * 2 >= self.pending_send.len() {
+            let n = self.acked_cursor;
+            self.pending_send.drain(..n);
+            self.base_offset += n as u64;
+            self.send_cursor -= n;
             self.acked_cursor = 0;
         }
     }
@@ -157,4 +175,25 @@ pub(crate) fn merge_span(ranges: &mut Vec<(u64, u64)>, start: u64, end: u64) {
         ranges.remove(idx);
     }
     ranges.insert(idx, (start, end));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_that_never_drains_drops_its_acknowledged_prefix() {
+        let mut st = StreamState::default();
+        st.pending_send.extend_from_slice(&[0u8; 200 * 1024]);
+        st.send_cursor = 150 * 1024;
+        st.ack_span(0, 64 * 1024);
+        // below half the buffer: kept
+        assert_eq!(st.pending_send.len(), 200 * 1024);
+        st.ack_span(64 * 1024, 120 * 1024);
+        assert_eq!(st.pending_send.len(), 80 * 1024);
+        assert_eq!(st.base_offset, 120 * 1024);
+        assert_eq!((st.acked_cursor, st.send_cursor), (0, 30 * 1024));
+        st.ack_span(120 * 1024, 150 * 1024);
+        assert_eq!(st.acked_cursor, 30 * 1024);
+    }
 }

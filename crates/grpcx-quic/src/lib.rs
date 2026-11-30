@@ -52,11 +52,13 @@ mod packet;
 mod protection;
 mod sizes;
 mod stream_state;
+mod transport_params;
 mod varint;
 mod wire;
 
 pub use connection::CongestionAlgorithm;
 pub use connection::Connection as QuicConnection;
+pub use connection::DEFAULT_STREAM_SEND_BUFFER;
 pub use frame::{EcnCounts, Frame, decode_frame, encode_frame, frame_varint_len};
 pub use initial::{
     Side, build_initial_packet, build_initial_packet_with_initial_dcid, parse_initial_packet,
@@ -69,6 +71,7 @@ pub use protection::{
     AeadSuite, apply_header_protection, protect_payload, remove_header_protection,
     unprotect_payload,
 };
+pub use transport_params::{DEFAULT_CONNECTION_WINDOW, DEFAULT_STREAM_WINDOW, TransportParams};
 
 // ============================================================
 // Connection identifiers + stream identifiers.
@@ -114,4 +117,7 @@ pub enum Error {
     BadConfig,
     /// Implementation-specific failure.
     Internal,
+    /// The peer sent more stream data than the credit we
+    /// granted (RFC 9000 §4.1 FLOW_CONTROL_ERROR).
+    FlowControl,
 }

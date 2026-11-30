@@ -26,7 +26,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use grpcx_crypto::TlsConfig;
 use grpcx_h3::{Connection as H3Connection, Header, Settings};
-use grpcx_quic::QuicConnection;
+use grpcx_quic::{QuicConnection, TransportParams};
 
 // ============================================================
 // Error mapping.
@@ -154,8 +154,9 @@ impl crate::Channel {
         server_name: &str,
         authority: &str,
     ) -> Result<Self, RpcError> {
-        let quic = QuicConnection::new_client(tls, server_name, b"grpcx-c".to_vec())
-            .map_err(|_| RpcError::Transport("quic client construction failed"))?;
+        let quic =
+            QuicConnection::new_client(tls, server_name, TransportParams::default().encode())
+                .map_err(|_| RpcError::Transport("quic client construction failed"))?;
         let conn = H3Connection::new_client(quic, Settings::default()).map_err(map_h3)?;
         Ok(crate::Channel {
             transport: TransportKind::H3,
@@ -546,7 +547,7 @@ impl Server {
     /// connection). The caller shuttles datagrams between
     /// the returned [`ServerConn`] and its peer.
     pub fn accept_h3(&self, tls: &TlsConfig) -> Result<ServerConn, RpcError> {
-        let quic = QuicConnection::new_server(tls, b"grpcx-s".to_vec())
+        let quic = QuicConnection::new_server(tls, TransportParams::default().encode())
             .map_err(|_| RpcError::Transport("quic server construction failed"))?;
         let mut conn = H3Connection::new_server(quic, Settings::default()).map_err(map_h3)?;
         // Server-side liveness is OFF by default (the gRPC
