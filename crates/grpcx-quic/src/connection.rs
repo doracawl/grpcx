@@ -47,6 +47,7 @@ mod held_stream_tests;
 #[cfg(test)]
 mod hostile_tests;
 mod reclaim;
+mod send_credit;
 mod send_streams;
 pub(crate) mod stream_ids;
 #[cfg(test)]
