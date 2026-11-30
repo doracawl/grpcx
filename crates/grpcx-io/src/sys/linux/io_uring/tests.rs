@@ -146,7 +146,11 @@ fn cqe_debug_clone_copy() {
     ring.reap_cqes(|c| got = Some(c));
     let cqe = got.unwrap();
     let cqe2 = cqe; // Copy
-    let cqe3 = Clone::clone(&cqe2);
+    // a generic caller exercises the Clone impl itself
+    fn clone_of<T: Clone>(v: &T) -> T {
+        v.clone()
+    }
+    let cqe3 = clone_of(&cqe2);
     extern crate std;
     let s = std::format!("{cqe3:?}");
     assert!(s.contains("123"));
