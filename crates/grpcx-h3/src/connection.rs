@@ -29,6 +29,8 @@ use crate::qpack_dynamic::{
     DecoderInstruction, DynamicTable, EncoderInstruction, decode_encoder_instruction,
     encode_decoder_instruction,
 };
+mod quic_knobs;
+
 use crate::settings::{parse_settings, serialize_settings};
 use crate::stream::WT_BIDI_SIGNAL;
 use crate::varint::{read_varint, varint_len, write_varint};
@@ -833,23 +835,6 @@ impl Connection {
         Ok(())
     }
 
-    /// Set the underlying QUIC 1-RTT plaintext budget per
-    /// datagram — the caller asserts the resulting datagram
-    /// size fits the path MTU (loopback links can go far
-    /// beyond the 1350 default).
-    pub fn set_datagram_budget(&mut self, plaintext_budget: usize) {
-        self.quic.set_datagram_budget(plaintext_budget);
-    }
-
-    /// Link-liveness passthrough to L4 (1.7.0): quiet-link
-    /// keepalive probe interval + no-inbound death bound,
-    /// in µs. See [`grpcx_quic::QuicConnection::set_keepalive_us`]
-    /// / [`grpcx_quic::QuicConnection::set_idle_timeout_us`].
-    pub fn set_link_liveness_us(&mut self, keepalive_us: u64, idle_timeout_us: u64) {
-        self.quic.set_keepalive_us(keepalive_us);
-        self.quic.set_idle_timeout_us(idle_timeout_us);
-    }
-
     /// Write a DATA frame on `stream`. Returns the bytes accepted
     /// (always `data.len()` in v0.5 — no L5 flow control yet).
     pub fn write_data(&mut self, stream: &RequestStream, data: &[u8]) -> Result<usize, Error> {
@@ -1101,22 +1086,6 @@ impl Connection {
     pub fn close_stream_raw(&mut self, sid: StreamId) {
         self.claimed_uni_buf.remove(&sid.0);
         self.quic.close_stream(sid);
-    }
-
-    /// Start collecting the ids of raw (non-request) streams
-    /// whose life ended by RESET_STREAM or STOP_SENDING, for
-    /// [`take_raw_resets`](Self::take_raw_resets). A caller that
-    /// turns this on must drain it.
-    pub fn track_raw_resets(&mut self) {
-        self.raw_resets.get_or_insert_with(Vec::new);
-    }
-
-    /// Drain the raw streams that ended since the last call.
-    pub fn take_raw_resets(&mut self) -> Vec<u64> {
-        self.raw_resets
-            .as_mut()
-            .map(core::mem::take)
-            .unwrap_or_default()
     }
 
     /// Open a new locally-initiated **raw** uni stream — passes

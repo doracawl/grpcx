@@ -459,6 +459,8 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
 ## grpcx-h3 — Unreleased (browser WebTransport)
 
 ### Added
+- `set_handshake_timeout_us`, `next_deadline_us` and `reset_stream_raw`
+  pass through to the QUIC connection.
 - QPACK and HPACK Huffman string decoding (RFC 7541 §5.2): literal
   names and values with H=1 decode; bad padding or an EOS symbol is
   `Error::QpackDecode`.
