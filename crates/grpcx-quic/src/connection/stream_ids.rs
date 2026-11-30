@@ -2,8 +2,8 @@
 //! record of which peer stream ids have been opened.
 //!
 //! The limit we announce is a window: each peer stream we
-//! reclaim re-grants one, in MAX_STREAMS steps of half the
-//! window. The limit the peer announces holds back the data
+//! reclaim re-grants one once its final size is known, in
+//! MAX_STREAMS steps of half the window. The limit the peer announces holds back the data
 //! of our streams past it until a MAX_STREAMS raises it.
 
 use crate::Error;

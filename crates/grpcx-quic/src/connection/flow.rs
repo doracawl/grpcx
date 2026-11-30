@@ -22,12 +22,6 @@ use crate::varint::MAX_VARINT;
 use crate::{Error, StreamId};
 use alloc::collections::BTreeMap;
 
-/// Reclaimed streams whose final size is still unknown,
-/// remembered so the peer's late bytes return their credit.
-/// Past the cap the lowest id is forgotten; its late bytes,
-/// at most one stream window, are then never re-granted.
-const MAX_RECLAIMED: usize = 4096;
-
 /// Default cap on bytes one stream holds in its send buffer
 /// (queued plus sent-but-unacknowledged) before
 /// [`Connection::stream_send_capacity`] reports zero.
@@ -53,8 +47,16 @@ pub(crate) struct ConnFlow {
     pub(crate) send_max: u64,
     pub(crate) sent: u64,
     pub(crate) send_buffer: usize,
-    /// sid -> (bytes counted so far, stream receive limit).
+    /// Reclaimed streams whose final size is still unknown:
+    /// sid -> (bytes counted so far, stream receive limit),
+    /// kept so the peer's late bytes return their credit. A
+    /// peer stream's count is re-granted only once its final
+    /// size is known, and our new streams wait while too many
+    /// of ours are listed, so the map stays within the stream
+    /// limits and needs no eviction.
     pub(crate) reclaimed: BTreeMap<u64, (u64, u64)>,
+    /// Entries of `reclaimed` for streams we opened.
+    pub(crate) reclaimed_ours: u64,
 }
 
 impl ConnFlow {
@@ -70,17 +72,11 @@ impl ConnFlow {
             sent: 0,
             send_buffer: DEFAULT_STREAM_SEND_BUFFER,
             reclaimed: BTreeMap::new(),
+            reclaimed_ours: 0,
         }
     }
 
     /// Connection credit left for new stream bytes.
-    pub(crate) fn remember_reclaimed(&mut self, sid: u64, counted: u64, limit: u64) {
-        if self.reclaimed.len() >= MAX_RECLAIMED {
-            self.reclaimed.pop_first();
-        }
-        self.reclaimed.insert(sid, (counted, limit));
-    }
-
     pub(crate) fn send_room(&self) -> u64 {
         match self.peer {
             PeerParams::Unknown => 0,
@@ -319,7 +315,12 @@ impl Connection {
 /// RFC 9000 §4.5: bytes ending at `end` against a stream
 /// whose final size is `known`, or whose highest received
 /// offset is `highest`.
-fn check_final_size(known: Option<u64>, highest: u64, end: u64, fin: bool) -> Result<(), Error> {
+pub(super) fn check_final_size(
+    known: Option<u64>,
+    highest: u64,
+    end: u64,
+    fin: bool,
+) -> Result<(), Error> {
     let bad = match known {
         Some(f) => end > f || (fin && end != f),
         None => fin && end < highest,

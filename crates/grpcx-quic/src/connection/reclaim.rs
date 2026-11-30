@@ -66,7 +66,8 @@ impl Connection {
             return Ok(());
         };
         let Some(&(counted, limit)) = self.flow.reclaimed.get(&sid) else {
-            // final size known and counted at reclaim
+            // no record: the final size was known, and every
+            // byte up to it counted, before the record went
             return Ok(());
         };
         if end > limit {
@@ -81,6 +82,10 @@ impl Connection {
         }
         if fin {
             self.flow.reclaimed.remove(&sid);
+            if is_local(self.side, sid) {
+                self.flow.reclaimed_ours -= 1;
+            }
+            self.stream_done(sid);
         } else {
             self.flow.reclaimed.insert(sid, (counted.max(end), limit));
         }
@@ -92,6 +97,9 @@ impl Connection {
     /// of it will be read.
     pub(super) fn on_reset_frame(&mut self, sid: u64, final_size: u64) -> Result<(), Error> {
         self.check_recv_side_frame(sid)?;
+        if let Some(f) = self.recently_reset_final(sid) {
+            return self.late_for_reset(f, final_size, true);
+        }
         if self.streams.contains_key(&sid) {
             self.flow_on_recv(sid, final_size, true)?;
             if let Some(st) = self.streams.get_mut(&sid) {
@@ -104,14 +112,12 @@ impl Connection {
         } else {
             self.account_late(sid, final_size, true)?;
         }
-        self.on_peer_reset_stream(sid);
+        self.on_peer_reset_stream(sid, final_size);
         Ok(())
     }
 
     fn reset_unseen(&mut self, sid: u64, final_size: u64) -> Result<(), Error> {
-        if let Some(f) = self.stream_ids.on_closed(sid) {
-            self.pending_ctrl.push(f);
-        }
+        self.stream_done(sid);
         let Some(local) = self.flow.local else {
             return Ok(());
         };
@@ -126,8 +132,10 @@ impl Connection {
     }
 
     /// Drop the entry of `sid`: unread bytes return their
-    /// credit, a receive side still open is remembered for
-    /// late bytes, and a peer stream re-grants its count.
+    /// credit, and a receive side whose final size is still
+    /// to come is remembered for late bytes; the stream is
+    /// done (a peer stream re-grants its count) only once
+    /// that size is known.
     pub(super) fn reclaim_stream(&mut self, sid: u64) {
         self.flow_release_unread(sid);
         let side = self.side;
@@ -138,9 +146,20 @@ impl Connection {
         if self.flow.local.is_some() && peer_sends && st.fin_offset.is_none() {
             st.fc.init(sid, side, &self.flow);
             self.flow
-                .remember_reclaimed(sid, st.fc.recv_highest, st.fc.recv_max);
+                .reclaimed
+                .insert(sid, (st.fc.recv_highest, st.fc.recv_max));
+            if is_local(side, sid) {
+                self.flow.reclaimed_ours += 1;
+            }
+            return;
         }
-        if !is_local(side, sid)
+        self.stream_done(sid);
+    }
+
+    /// `sid` has no entry and a known final size: a peer
+    /// stream re-grants its count.
+    fn stream_done(&mut self, sid: u64) {
+        if !is_local(self.side, sid)
             && let Some(f) = self.stream_ids.on_closed(sid)
         {
             self.pending_ctrl.push(f);

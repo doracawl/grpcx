@@ -160,29 +160,39 @@ pub(crate) fn crypto_accept(
         }
         return Ok(());
     }
-    let skip = (*recv_offset - offset) as usize;
-    out.extend_from_slice(&data[skip..]);
-    *recv_offset = end;
-    // Pull any parked segments the prefix now reaches.
-    while let Some((&s, _)) = oob.first_key_value() {
-        if s > *recv_offset {
+    // Bytes already received win over a later copy (RFC 9000
+    // §2.2: received data can be discarded), whether they sit
+    // in the prefix or in a parked segment; the new frame only
+    // fills the gaps between parked segments.
+    let mut cur = *recv_offset;
+    loop {
+        while let Some((&s, _)) = oob.first_key_value() {
+            if s > cur {
+                break;
+            }
+            let (s, seg) = oob.pop_first().expect("checked first");
+            let seg_end = s + seg.len() as u64;
+            if seg_end > cur {
+                out.extend_from_slice(&seg[(cur - s) as usize..]);
+                cur = seg_end;
+            }
+        }
+        if cur >= end {
             break;
         }
-        let (s, seg) = oob.pop_first().expect("checked first");
-        let seg_end = s + seg.len() as u64;
-        if seg_end > *recv_offset {
-            let skip = (*recv_offset - s) as usize;
-            out.extend_from_slice(&seg[skip..]);
-            *recv_offset = seg_end;
-        }
+        let stop = oob.first_key_value().map_or(end, |(&s, _)| s.min(end));
+        out.extend_from_slice(&data[(cur - offset) as usize..(stop - offset) as usize]);
+        cur = stop;
     }
+    *recv_offset = cur;
     Ok(())
 }
 
 /// Park `[offset, offset + len)`, merged with every parked
-/// segment it overlaps or touches. Merging appends to the
-/// left segment's buffer, so each byte is copied a bounded
-/// number of times.
+/// segment it overlaps or touches; where they overlap the
+/// parked bytes are kept. Merging appends to the left
+/// segment's buffer, so each byte is copied a bounded number
+/// of times.
 fn park(oob: &mut BTreeMap<u64, Vec<u8>>, offset: u64, data: &[u8]) {
     let end = offset + data.len() as u64;
     let left = oob
@@ -233,6 +243,7 @@ pub(crate) fn merge_span(ranges: &mut Vec<(u64, u64)>, start: u64, end: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     #[test]
     fn overlapping_out_of_order_segments_are_stored_once() {
@@ -261,6 +272,23 @@ mod tests {
         crypto_accept(&mut off, &mut oob, 5, &data[5..200], &mut out, 64).unwrap();
         crypto_accept(&mut off, &mut oob, 0, &data[..5], &mut out, 64).unwrap();
         assert_eq!(out, &data[..200]);
+        assert!(oob.is_empty());
+    }
+
+    #[test]
+    fn the_first_copy_of_a_byte_wins_over_a_later_one() {
+        let (mut off, mut oob, mut out) = (0u64, BTreeMap::new(), Vec::new());
+        crypto_accept(&mut off, &mut oob, 10, &[b'a'; 10], &mut out, 64).unwrap();
+        // a later parked copy overlapping it keeps the parked bytes
+        crypto_accept(&mut off, &mut oob, 15, &[b'c'; 10], &mut out, 64).unwrap();
+        // an in-order frame covering both fills only the gaps
+        crypto_accept(&mut off, &mut oob, 0, &[b'b'; 30], &mut out, 64).unwrap();
+        let mut want = vec![b'b'; 10];
+        want.extend_from_slice(&[b'a'; 10]);
+        want.extend_from_slice(&[b'c'; 5]);
+        want.extend_from_slice(&[b'b'; 5]);
+        assert_eq!(out, want);
+        assert_eq!(off, 30);
         assert!(oob.is_empty());
     }
 

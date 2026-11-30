@@ -529,8 +529,27 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   once, so a connection that cancels many streams no longer stalls.
 - Out-of-order stream and CRYPTO segments are merged where they overlap
   or touch, so parked bytes never exceed the window; a peer leaving
-  more holes than one per KiB of window (at least 64; 256 for CRYPTO)
-  is refused with `Error::FlowControl`.
+  more holes than one per KiB of window (at least 64) is refused with
+  `Error::FlowControl`. Where copies of a byte overlap, the first one
+  received is kept.
+- CRYPTO data, which has no flow control, is buffered at most 64 KiB
+  past the contiguous prefix per encryption level and in at most 256
+  segments; a frame beyond that or past 2^62 - 1 fails the connection
+  with the new `Error::CryptoBufferExceeded` (RFC 9000 §7.5).
+- A cancelled stream of ours that the peer's stream limit still holds
+  back no longer sends RESET_STREAM / STOP_SENDING with an id past that
+  limit; the frames wait for the peer's MAX_STREAMS.
+- A reclaimed stream whose final size has not arrived keeps a record
+  until it does, with no cap or eviction: a peer stream's count is
+  re-granted only then, and our new streams wait while 128 of ours lack
+  the peer's final size, so the records stay within the stream limits.
+- Data or a RESET_STREAM for a recently reset stream that moves its
+  final size is `Error::FinalSize`.
+
+### Changed
+- `Error` is `#[non_exhaustive]`: this release adds variants to it, and
+  matches outside the crate need a wildcard arm. The crates are not
+  published, so no downstream semver promise is affected.
 
 ---
 

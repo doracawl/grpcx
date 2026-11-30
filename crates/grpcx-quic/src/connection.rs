@@ -39,6 +39,7 @@ use flow::ConnFlow;
 pub use flow::DEFAULT_STREAM_SEND_BUFFER;
 use stream_ids::StreamIds;
 
+mod cancel;
 pub(crate) mod flow;
 #[cfg(test)]
 mod hostile_tests;
@@ -47,6 +48,7 @@ mod send_streams;
 pub(crate) mod stream_ids;
 use crate::cc::{cubic_k_ms, cubic_window};
 use crate::stream_state::{StreamState, crypto_accept, merge_span};
+use crate::varint::MAX_VARINT;
 use crate::wire::*;
 
 pub(crate) const TAG_LEN: usize = 16;
@@ -57,6 +59,12 @@ const FRAME_OVERHEAD: usize = 30;
 /// Out-of-order CRYPTO segments held per level; a handshake
 /// flight is a few kilobytes.
 const MAX_CRYPTO_PARKED: usize = 256;
+/// How far past the contiguous CRYPTO prefix a frame may end,
+/// per level (RFC 9000 §7.5 asks for at least 4096). CRYPTO
+/// has no flow control, so this bounds the parked bytes; 64
+/// KiB still holds a whole server flight with a long
+/// certificate chain when its first packet is lost.
+const MAX_CRYPTO_BUFFER: u64 = 64 * 1024;
 
 /// One end of a QUIC connection — client or server. Drives the
 /// handshake to 1-RTT and multiplexes application streams.
@@ -100,10 +108,11 @@ pub struct Connection {
     /// last `take_reset_streams` drain (either side reset)
     /// — the upper layer drops its per-stream state.
     reset_events: Vec<u64>,
-    /// Recently fully-reset sids (bounded ring): late
-    /// in-flight data for them is dropped instead of
-    /// re-registering a fresh stream entry.
-    recently_reset: Vec<u64>,
+    /// Recently fully-reset sids with their final sizes
+    /// (bounded ring): late in-flight data for them is
+    /// dropped instead of re-registering a fresh stream
+    /// entry, and data past the final size is refused.
+    recently_reset: Vec<(u64, u64)>,
     /// 1-RTT plaintext budget per datagram. Datagram size ≈
     /// budget + ~30 B header/tag overhead; the caller picks
     /// it from path MTU (default 1350 — the QUIC-ecosystem
@@ -1044,108 +1053,11 @@ impl Connection {
         }
     }
 
-    /// Eager cancel (1.9): reset BOTH directions of the
-    /// stream — RESET_STREAM for our send side (pending
-    /// data + retransmit spans purged, final size = bytes
-    /// already on the wire) and STOP_SENDING for the
-    /// peer's. Best-effort one-shot frames (see the
-    /// `pending_ctrl` note); the entry reaps once the
-    /// peer's answering RESET_STREAM lands. No-op for
-    /// unknown sids (call already complete).
-    pub fn cancel_stream(&mut self, stream: StreamId, error_code: u64) {
-        self.flow_release_unread(stream.0);
-        let Some(st) = self.streams.get_mut(&stream.0) else {
-            return;
-        };
-        st.reset_sent = true;
-        st.closing = true;
-        // Stop sending: park the cursor at the end; purge
-        // queued retransmits for this sid.
-        st.send_cursor = st.pending_send.len();
-        let final_size = st.sent_offset;
-        self.retransmit_queue.retain(|sp| sp.sid != stream.0);
-        self.pending_ctrl.push(Frame::ResetStream {
-            stream_id: stream,
-            application_error_code: error_code,
-            final_size,
-        });
-        self.pending_ctrl.push(Frame::StopSending {
-            stream_id: stream,
-            application_error_code: error_code,
-        });
-        if !self.reset_events.contains(&stream.0) {
-            self.reset_events.push(stream.0);
-        }
-    }
-
     /// Drain the sids whose stream life ended via reset
     /// since the last call (either direction, ours or the
     /// peer's) — the upper layer drops per-stream state.
     pub fn take_reset_streams(&mut self) -> Vec<u64> {
         core::mem::take(&mut self.reset_events)
-    }
-
-    fn note_recently_reset(&mut self, sid: u64) {
-        if self.recently_reset.len() >= 64 {
-            self.recently_reset.remove(0);
-        }
-        self.recently_reset.push(sid);
-    }
-
-    /// Receive side of RESET_STREAM: the peer abandoned
-    /// their send direction — drop recv state, ignore late
-    /// data, tell the upper layer.
-    fn on_peer_reset_stream(&mut self, sid: u64) {
-        if self.recently_reset.contains(&sid) {
-            return;
-        }
-        let Some(st) = self.streams.get_mut(&sid) else {
-            // Reset for a stream we never saw (or already
-            // reaped) — remember it so trailing data is
-            // dropped rather than re-registering.
-            self.note_recently_reset(sid);
-            return;
-        };
-        st.peer_reset = true;
-        st.recv_buf.clear();
-        st.recv_oob.clear();
-        st.recv_fin = false;
-        if !self.reset_events.contains(&sid) {
-            self.reset_events.push(sid);
-        }
-        // Both directions dead — reap now; late in-flight
-        // packets are filtered by `recently_reset`.
-        if st.reset_sent {
-            self.reclaim_stream(sid);
-            self.note_recently_reset(sid);
-        }
-    }
-
-    /// Receive side of STOP_SENDING: the peer doesn't want
-    /// our data — abandon the send direction and answer
-    /// with RESET_STREAM (RFC 9000 §3.5).
-    fn on_stop_sending(&mut self, sid: u64, error_code: u64) -> Result<(), Error> {
-        self.check_send_side_frame(sid)?;
-        let Some(st) = self.streams.get_mut(&sid) else {
-            return Ok(());
-        };
-        if st.reset_sent {
-            return Ok(()); // already reset (e.g. our own cancel)
-        }
-        st.reset_sent = true;
-        st.closing = true;
-        st.send_cursor = st.pending_send.len();
-        let final_size = st.sent_offset;
-        self.retransmit_queue.retain(|sp| sp.sid != sid);
-        self.pending_ctrl.push(Frame::ResetStream {
-            stream_id: StreamId(sid),
-            application_error_code: error_code,
-            final_size,
-        });
-        if !self.reset_events.contains(&sid) {
-            self.reset_events.push(sid);
-        }
-        Ok(())
     }
 
     /// Peek at the named stream's receive buffer without
@@ -1357,20 +1269,7 @@ impl Connection {
             encode_frame(&Frame::Ping, &mut packet)?;
         }
 
-        // Cancel control frames (RESET_STREAM /
-        // STOP_SENDING — eager cancel, 1.9): tiny and
-        // ack-eliciting; recorded per packet and re-queued
-        // on loss (1.9.1).
-        let mut sent_ctrl: Vec<Frame> = Vec::new();
-        while let Some(f) = self.pending_ctrl.first() {
-            if (packet.len() - header_len) + FRAME_OVERHEAD >= self.one_rtt_plaintext_budget {
-                break;
-            }
-            let f = f.clone();
-            encode_frame(&f, &mut packet)?;
-            self.pending_ctrl.remove(0);
-            sent_ctrl.push(f);
-        }
+        let sent_ctrl = self.push_ctrl_frames(&mut packet, header_len)?;
 
         // Congestion gate (NewReno): NEW stream data and
         // DATAGRAM frames wait for window; retransmits,
@@ -1651,16 +1550,14 @@ impl Connection {
         let end = offset + data.len() as u64;
         // Late in-flight data for a reset stream is
         // dropped, not re-registered (eager cancel, 1.9).
-        if self.recently_reset.contains(&sid) {
-            return Ok(());
+        if let Some(f) = self.recently_reset_final(sid) {
+            return self.late_for_reset(f, end, fin);
         }
         if let Some(st) = self.streams.get(&sid)
             && st.peer_reset
+            && let Some(f) = st.fin_offset
         {
-            return match st.fin_offset {
-                Some(f) if end > f => Err(Error::FinalSize),
-                _ => Ok(()),
-            };
+            return self.late_for_reset(f, end, fin);
         }
         if !self.streams.contains_key(&sid) {
             if !self.admit_stream(sid)? {
@@ -1715,6 +1612,10 @@ impl Connection {
                     ),
                     EncryptionLevel::OneRtt => return Err(Error::BadFrame),
                 };
+                let end = offset.saturating_add(data.len() as u64);
+                if end > MAX_VARINT || end > *recv_offset + MAX_CRYPTO_BUFFER {
+                    return Err(Error::CryptoBufferExceeded);
+                }
                 let mut in_order: Vec<u8> = Vec::new();
                 crypto_accept(
                     recv_offset,
@@ -1723,7 +1624,8 @@ impl Connection {
                     data,
                     &mut in_order,
                     MAX_CRYPTO_PARKED,
-                )?;
+                )
+                .map_err(|_| Error::CryptoBufferExceeded)?;
                 if !in_order.is_empty() {
                     self.endpoint
                         .read_hs(&in_order)

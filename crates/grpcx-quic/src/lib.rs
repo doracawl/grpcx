@@ -101,6 +101,7 @@ pub struct StreamId(pub u64);
 
 /// Failure mode reported by any L4 op.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// Malformed packet (header / length / version mismatch).
     BadPacket,
@@ -136,4 +137,8 @@ pub enum Error {
     /// The peer's transport parameters are malformed (RFC
     /// 9000 §7.4 TRANSPORT_PARAMETER_ERROR).
     TransportParameter,
+    /// The peer sent CRYPTO data further ahead of the
+    /// contiguous prefix than we buffer, or past 2^62 - 1
+    /// (RFC 9000 §7.5 CRYPTO_BUFFER_EXCEEDED).
+    CryptoBufferExceeded,
 }
