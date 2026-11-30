@@ -235,6 +235,26 @@ larger declared length is a peer violation, not a pending
 state. No masking (no proxy in the threat model on a raw
 TCP link).
 
+## gRPC over WebTransport
+
+The browser path (`@grpcx/web`). The session is a WebTransport
+session on path `/grpcx`. Each call is one client-initiated
+bidirectional stream, and the stream carries `grpcx/tcp-mux` records
+(`u32 BE length || mux-frame`) for exactly one mux stream, id 1. The
+frame grammar, header lists, gRPC mapping and trailers-only error
+shape are those of `grpcx/ws-mux`.
+
+- request: `HEADERS` + `DATA`*, the last `DATA` with END_STREAM; the
+  client may then close its side of the stream (FIN)
+- response: `HEADERS` + `DATA`* + `TRAILERS|END_STREAM`, or a
+  trailers-only `HEADERS|END_STREAM`; the server then closes its side
+- cancel: the client writes an `RST` record for id 1 and closes its
+  side; once its side is closed it can only cancel reading
+  (STOP_SENDING)
+- no PING / PONG: QUIC carries liveness
+- flow control is the QUIC stream's own: a reader that stops reading
+  stops the sender of that call only
+
 ## Out-of-scope at v1.0
 
 - gRPC-Web (browser-direct gRPC bridge without

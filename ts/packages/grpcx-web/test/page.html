@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>grpcx-web suite</title>
+<script type="module">
+  import { Client, connect, WebSocketTransport, WebTransportTransport } from "../lib/index.js";
+  import { runSuite } from "./suite.mjs";
+
+  const hex = (h) => Uint8Array.from(h.match(/../g), (x) => parseInt(x, 16));
+
+  async function open(cfg) {
+    if (cfg.kind === "websocket") return WebSocketTransport.connect({ url: cfg.url, api: cfg.api });
+    const hashes = cfg.certSha256 ? [{ algorithm: "sha-256", value: hex(cfg.certSha256) }] : undefined;
+    return WebTransportTransport.connect({ url: cfg.url, serverCertificateHashes: hashes });
+  }
+
+  window.runCase = async (cfg) => {
+    const t = await open(cfg);
+    const results = await runSuite(new Client(t), t);
+    t.close();
+    return { api: t.api ?? "webtransport", results };
+  };
+
+  // WebTransport to a closed port must fall back to the WebSocket
+  window.runFallback = async (wsUrl) => {
+    const c = await connect({
+      webTransport: { url: "https://127.0.0.1:9/grpcx" },
+      webSocket: { url: wsUrl },
+    });
+    const echo = new TextDecoder().decode(await c.unary("test.v1.Shapes", "Echo", new TextEncoder().encode("fb")));
+    c.close();
+    return { kind: c.kind, echo };
+  };
+
+  window.suiteReady = true;
+</script>

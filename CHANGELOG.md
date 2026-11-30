@@ -35,6 +35,12 @@ pipelines or the v2 wire pipelines transparently.
 
 ### Added
 
+- **`@grpcx/web`** (`ts/packages/grpcx-web`) — the browser client:
+  WebTransport first, WebSocket (`grpcx/ws-mux`) fallback, all four
+  call shapes, send backpressure, deadlines and cancellation, no
+  runtime dependencies.
+- SPEC: the gRPC mapping over WebTransport (one bidirectional stream
+  per call carrying `grpcx/tcp-mux` records).
 - **`transport-uds`** feature — AF_UNIX same-host transport.
   - `UdsConnection::connect(path, authority)` + the four
     `call_unary` / `call_server_streaming` /

@@ -86,6 +86,10 @@ required-features = ["transport-shmem"]
 name = "tcp_mux_v2_test_server"
 required-features = ["transport-tcp-mux"]
 
+[[example]]
+name = "web_test_server"
+required-features = ["transport-ws-mux", "transport-tcp-mux"]
+
 [dependencies]
 # Transport edges — optional, see [features]. The dep
 # direction rule applies:
