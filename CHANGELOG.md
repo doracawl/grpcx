@@ -435,6 +435,34 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   stream is now stored as the trailing section (RFC 9114 §4.1
   `HEADERS DATA* HEADERS`); `Connection::read_trailers` /
   `received_trailers_ready` mirror `read_headers`. Sending trailers
+## grpcx-h3 — Unreleased (browser WebTransport)
+
+### Added
+- QPACK and HPACK Huffman string decoding (RFC 7541 §5.2): literal
+  names and values with H=1 decode; bad padding or an EOS symbol is
+  `Error::QpackDecode`.
+- `Settings::h3_datagram` (`SETTINGS_H3_DATAGRAM`) and
+  `Settings::webtransport` (draft-02 `SETTINGS_ENABLE_WEBTRANSPORT`,
+  the revision Chrome speaks; any of the draft-02/07/13 ids counts on
+  receipt, see `WT_SETTING_IDS`).
+- `WT_BIDI_SIGNAL` (0x41): `accept_unknown_bi_stream` returns only
+  peer bidis that open with it, and `accept_request` skips them, in
+  either call order.
+- `track_raw_resets` / `take_raw_resets` (raw streams that ended by
+  reset or stop-sending) and `close_stream_raw`.
+
+### Fixed
+- A literal name with H=1 was read raw: the Huffman bit was masked off
+  before the string decoder saw it.
+- No Section Acknowledgment for a field section with Required Insert
+  Count 0 (RFC 9204 §4.4.1); Chrome closes the connection on one.
+
+### Removed
+- The bookkeeping of claimed bidi ids (it grew by one id per WebTransport
+  stream and was never read after the claim).
+
+---
+
   is a second `write_headers` before `finish`.
 - `Connection::close_request` — releases the H/3 `RequestState` and
   the underlying QUIC stream entry when the caller is done.

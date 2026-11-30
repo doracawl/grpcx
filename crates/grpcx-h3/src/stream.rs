@@ -19,6 +19,11 @@ const TYPE_PUSH: u64 = 0x01;
 const TYPE_QPACK_ENCODER: u64 = 0x02;
 const TYPE_QPACK_DECODER: u64 = 0x03;
 
+/// The signal value that opens a WebTransport bidirectional
+/// stream in place of an HTTP/3 frame (`WEBTRANSPORT_STREAM`,
+/// draft-ietf-webtrans-http3 §4.2), followed by the session id.
+pub const WT_BIDI_SIGNAL: u64 = 0x41;
+
 /// The role of one HTTP/3 unidirectional stream, classified by
 /// its leading varint type byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

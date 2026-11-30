@@ -63,7 +63,7 @@ pointers). The `const _: () = assert!(…)` guards in
 | Type | Size (bytes) | Bound | Notes |
 |---|---:|---:|---|
 | `Header` | 48 | 64 | two `Vec<u8>` (24 each, 16-byte align) |
-| `Settings` | 32 | 64 | three `Option<u64>` + `bool` |
+| `Settings` | 56 | 64 | three `Option<u64>` + three `bool` |
 | `StreamType` | 16 | 24 | enum with one `u64` variant |
 | `Frame` | 56 | 64 | enum over 10 variants |
 | `EncoderInstruction` | 64 | 96 | largest variant has two `Vec<u8>` |
