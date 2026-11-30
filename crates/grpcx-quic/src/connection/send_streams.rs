@@ -12,13 +12,17 @@ use crate::stream_state::StreamState;
 use crate::wire::is_pseudo_stream;
 use crate::{Error, StreamId};
 use alloc::vec::Vec;
+use core::ops::Bound;
 
-/// Our bidirectional streams open on the wire whose final
-/// size the peer has not given (live, or reclaimed with a
-/// record) stay at most this many: a new one waits until one
-/// of them learns its final size, so the records stay bounded
-/// when the peer never sends one (the same count we let the
-/// peer open by default).
+/// Our bidirectional streams we closed (or cancelled) after
+/// they opened on the wire and whose final size the peer has
+/// not given stay at most this many: a new one waits until
+/// one of them learns its final size, so the records stay
+/// bounded when the peer never sends one (the same count we
+/// let the peer open by default). Live streams do not count:
+/// the peer's MAX_STREAMS alone limits how many run at once,
+/// and the records stay within this bound plus the streams
+/// the application keeps open.
 const MAX_UNFINAL_OURS: u64 = crate::transport_params::DEFAULT_MAX_STREAMS_BIDI;
 
 /// Why one of our streams cannot send yet.
@@ -29,9 +33,9 @@ pub enum StreamBlocked {
     /// waits for the peer's MAX_STREAMS (STREAMS_BLOCKED has
     /// been sent).
     PeerStreamLimit,
-    /// A new bidirectional stream while 128 of ours lack the
-    /// peer's final size; it waits until the peer finishes or
-    /// resets one of them.
+    /// A new bidirectional stream while 128 of ours that we
+    /// closed lack the peer's final size; it waits until the
+    /// peer finishes or resets one of them.
     PeerWithholdsFinalSizes,
 }
 
@@ -78,29 +82,37 @@ impl Connection {
             return None;
         }
         let st = self.streams.get(&sid)?;
-        // the count costs a scan; only a stream not yet open needs it
-        let unfinal = if st.opened { None } else { self.unfinal_ours() };
-        held_by(&self.stream_ids, unfinal, sid, st)
+        held_by(&self.stream_ids, &self.flow, sid, st)
     }
 
-    /// The count [`MAX_UNFINAL_OURS`] bounds; `None` when it
-    /// cannot reach the bound (no flow control, or too few
-    /// streams), which stays true while a packet is built.
-    fn unfinal_ours(&self) -> Option<u64> {
-        self.flow.local?;
-        let upper = self.flow.reclaimed_ours + self.streams.len() as u64;
-        if upper < MAX_UNFINAL_OURS {
-            return None;
-        }
+    /// A frame naming our stream `sid` goes out or comes in:
+    /// it is open for the peer, and for a bidirectional one so
+    /// is every lower id of ours (RFC 9000 §3.2); those already
+    /// reclaimed get a record. Each id is visited once.
+    pub(super) fn mark_open(&mut self, sid: u64) {
         let side = self.side;
-        let live = self
-            .streams
-            .iter()
-            .filter(|&(&sid, st)| {
-                is_local(side, sid) && sid & 2 == 0 && st.opened && st.fin_offset.is_none()
-            })
-            .count();
-        Some(self.flow.reclaimed_ours + live as u64)
+        if sid & 2 != 0 {
+            if let Some(st) = self.streams.get_mut(&sid) {
+                st.opened = true;
+            }
+            return;
+        }
+        let first = match side {
+            Side::Client => 0,
+            Side::Server => 1,
+        };
+        let mut id = self.flow.opened_bi_end.max(first);
+        while id <= sid {
+            match self.streams.get_mut(&id) {
+                Some(st) => {
+                    st.opened = true;
+                    recount(side, id, st, &mut self.flow.closed_unfinal_ours);
+                }
+                None => self.record_implicit(id),
+            }
+            id += 4;
+        }
+        self.flow.opened_bi_end = self.flow.opened_bi_end.max(sid + 4);
     }
 
     /// Append the owed control frames (RESET_STREAM,
@@ -115,7 +127,6 @@ impl Connection {
         header_len: usize,
     ) -> Result<Vec<Frame>, Error> {
         let mut sent = Vec::new();
-        let mut unfinal: Option<Option<u64>> = None;
         let mut i = 0;
         while i < self.pending_ctrl.len() {
             if (packet.len() - header_len) + FRAME_OVERHEAD >= self.one_rtt_plaintext_budget {
@@ -124,21 +135,15 @@ impl Connection {
             if let Some(sid) = ctrl_stream(&self.pending_ctrl[i])
                 && is_local(self.side, sid)
             {
-                let n = *unfinal.get_or_insert_with(|| self.unfinal_ours());
                 let held = match self.streams.get(&sid) {
-                    Some(st) => held_by(&self.stream_ids, n, sid, st).is_some(),
+                    Some(st) => held_by(&self.stream_ids, &self.flow, sid, st).is_some(),
                     None => !self.stream_ids.may_send(sid),
                 };
                 if held {
                     i += 1;
                     continue;
                 }
-                if let Some(st) = self.streams.get_mut(&sid)
-                    && opens(st, sid)
-                    && let Some(Some(n)) = unfinal.as_mut()
-                {
-                    *n += 1;
-                }
+                self.mark_open(sid);
             }
             encode_frame(&self.pending_ctrl[i], packet)?;
             sent.push(self.pending_ctrl.remove(i));
@@ -156,34 +161,30 @@ impl Connection {
     ) -> Result<(), Error> {
         let side = self.side;
         let budget = self.one_rtt_plaintext_budget;
-        let mut unfinal = self.unfinal_ours();
-        for (sid, st) in self.streams.iter_mut() {
+        let mut from = Bound::Unbounded;
+        // walked by key: opening a stream touches lower entries
+        while let Some((&sid, st)) = self.streams.range_mut((from, Bound::Unbounded)).next() {
+            from = Bound::Excluded(sid);
             if (packet.len() - header_len) + FRAME_OVERHEAD >= budget {
                 break;
             }
-            if is_pseudo_stream(*sid) || st.reset_sent {
+            if is_pseudo_stream(sid) || st.reset_sent {
                 continue; // internal, or cancelled: no more STREAM frames
             }
             if st.send_is_empty() && !(st.sent_fin && !st.fin_sent_on_wire) {
                 continue;
             }
-            if is_local(side, *sid) && held_by(&self.stream_ids, unfinal, *sid, st).is_some() {
+            if is_local(side, sid) && held_by(&self.stream_ids, &self.flow, sid, st).is_some() {
                 continue;
             }
             let room = budget - (packet.len() - header_len) - FRAME_OVERHEAD;
-            let Some((take, fin)) = next_chunk(st, *sid, side, &self.flow, room) else {
+            let Some((take, fin)) = next_chunk(st, sid, side, &self.flow, room) else {
                 continue;
             };
-            if is_local(side, *sid)
-                && opens(st, *sid)
-                && let Some(n) = unfinal.as_mut()
-            {
-                *n += 1;
-            }
             let offset = st.sent_offset;
             crate::frame::encode_stream_frame_into(
                 packet,
-                *sid,
+                sid,
                 offset,
                 &st.pending_send[st.send_cursor..st.send_cursor + take],
                 fin,
@@ -194,12 +195,16 @@ impl Connection {
             if fin {
                 st.fin_sent_on_wire = true;
             }
+            let first = !st.opened;
             sent_spans.push(RetransmitSpan {
-                sid: *sid,
+                sid,
                 offset,
                 len: take,
                 fin,
             });
+            if first && is_local(side, sid) {
+                self.mark_open(sid);
+            }
         }
         Ok(())
     }
@@ -207,27 +212,32 @@ impl Connection {
 
 /// Why our stream `sid` cannot send yet: past the peer's
 /// stream count (until MAX_STREAMS), or not open on the wire
-/// and bidirectional while `unfinal` is at the bound.
-fn held_by(
-    ids: &StreamIds,
-    unfinal: Option<u64>,
-    sid: u64,
-    st: &StreamState,
-) -> Option<StreamBlocked> {
+/// and bidirectional while [`MAX_UNFINAL_OURS`] of our closed
+/// streams lack the peer's final size.
+fn held_by(ids: &StreamIds, flow: &ConnFlow, sid: u64, st: &StreamState) -> Option<StreamBlocked> {
     if !ids.may_send(sid) {
         return Some(StreamBlocked::PeerStreamLimit);
     }
+    let full =
+        flow.local.is_some() && flow.reclaimed_ours + flow.closed_unfinal_ours >= MAX_UNFINAL_OURS;
     let fresh = !st.opened && sid & 2 == 0;
-    (fresh && unfinal.is_some_and(|n| n >= MAX_UNFINAL_OURS))
-        .then_some(StreamBlocked::PeerWithholdsFinalSizes)
+    (fresh && full).then_some(StreamBlocked::PeerWithholdsFinalSizes)
 }
 
-/// Mark `st` open on the wire as a frame naming it goes out;
-/// `true` when that adds one to the unfinal count.
-fn opens(st: &mut StreamState, sid: u64) -> bool {
-    let first = !st.opened;
-    st.opened = true;
-    first && sid & 2 == 0 && st.fin_offset.is_none()
+/// Keep `st` counted in `closed` exactly while it is one of
+/// our bidirectional streams, open on the wire, closed by us
+/// and without the peer's final size.
+pub(super) fn recount(side: Side, sid: u64, st: &mut StreamState, closed: &mut u64) {
+    let want =
+        is_local(side, sid) && sid & 2 == 0 && st.opened && st.closing && st.fin_offset.is_none();
+    if want != st.unfinal_counted {
+        st.unfinal_counted = want;
+        if want {
+            *closed += 1;
+        } else {
+            *closed -= 1;
+        }
+    }
 }
 
 pub(super) fn ctrl_stream(f: &Frame) -> Option<u64> {

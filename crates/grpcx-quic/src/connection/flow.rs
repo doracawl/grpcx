@@ -15,6 +15,8 @@
 //! window and the receive buffers stay bounded.
 
 use super::Connection;
+use super::send_streams::recount;
+use super::stream_ids::is_local;
 use crate::frame::Frame;
 use crate::initial::Side;
 use crate::transport_params::TransportParams;
@@ -47,16 +49,37 @@ pub(crate) struct ConnFlow {
     pub(crate) send_max: u64,
     pub(crate) sent: u64,
     pub(crate) send_buffer: usize,
-    /// Reclaimed streams whose final size is still unknown:
-    /// sid -> (bytes counted so far, stream receive limit),
+    /// Reclaimed streams whose final size is still unknown,
     /// kept so the peer's late bytes return their credit. A
     /// peer stream's count is re-granted only once its final
     /// size is known, and our new streams wait while too many
-    /// of ours are listed, so the map stays within the stream
-    /// limits and needs no eviction.
-    pub(crate) reclaimed: BTreeMap<u64, (u64, u64)>,
-    /// Entries of `reclaimed` for streams we opened.
+    /// of ours we closed lack it, so the map stays within the
+    /// stream limits plus our own live streams and needs no
+    /// eviction.
+    pub(crate) reclaimed: BTreeMap<u64, Reclaimed>,
+    /// Entries of `reclaimed` for streams we opened on the
+    /// wire (those with `capped`).
     pub(crate) reclaimed_ours: u64,
+    /// Our bidirectional streams with an entry, open on the
+    /// wire and closed by us, still without the peer's final
+    /// size.
+    pub(crate) closed_unfinal_ours: u64,
+    /// One past the highest bidirectional id of ours named on
+    /// the wire (0 before any): the peer may use every lower
+    /// id of ours (RFC 9000 §3.2).
+    pub(crate) opened_bi_end: u64,
+}
+
+/// What is kept of a reclaimed stream until its final size.
+#[derive(Clone, Copy)]
+pub(crate) struct Reclaimed {
+    /// Bytes counted against the connection window so far.
+    pub(crate) counted: u64,
+    /// The stream's receive limit.
+    pub(crate) limit: u64,
+    /// One of ours that counts toward the bound on new
+    /// streams; not one the peer only knows implicitly.
+    pub(crate) capped: bool,
 }
 
 impl ConnFlow {
@@ -73,6 +96,8 @@ impl ConnFlow {
             send_buffer: DEFAULT_STREAM_SEND_BUFFER,
             reclaimed: BTreeMap::new(),
             reclaimed_ours: 0,
+            closed_unfinal_ours: 0,
+            opened_bi_end: 0,
         }
     }
 
@@ -184,10 +209,17 @@ impl Connection {
             return Err(Error::FlowControl);
         }
         let side = self.side;
+        if is_local(side, sid) {
+            self.mark_open(sid);
+        }
         let st = self.streams.entry(sid).or_default();
         st.opened = true;
         st.fc.init(sid, side, &self.flow);
         check_final_size(st.fin_offset, st.fc.recv_highest, end, fin)?;
+        if fin {
+            st.fin_offset = Some(end);
+            recount(side, sid, st, &mut self.flow.closed_unfinal_ours);
+        }
         if end <= st.fc.recv_highest {
             return Ok(());
         }

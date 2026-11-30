@@ -70,6 +70,8 @@ pub(crate) struct StreamState {
     /// the peer may know it (for one of our streams: it is
     /// open on the wire).
     pub(crate) opened: bool,
+    /// Counted in the connection's `closed_unfinal_ours`.
+    pub(crate) unfinal_counted: bool,
     /// Flow-control credit both ways.
     pub(crate) fc: StreamFlow,
 }

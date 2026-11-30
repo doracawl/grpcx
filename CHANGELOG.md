@@ -549,10 +549,16 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   record.
 - A reclaimed stream whose final size has not arrived keeps a record
   until it does, with no cap or eviction: a peer stream's count is
-  re-granted only then. At most 128 of our bidirectional streams are
-  open on the wire without the peer's final size (live or reclaimed);
-  a new one waits until the peer finishes or resets one of them, so
-  the records stay bounded whatever the peer's MAX_STREAMS.
+  re-granted only then. While 128 of our bidirectional streams that we
+  closed or cancelled after they opened on the wire lack the peer's
+  final size, a new one waits until the peer finishes or resets one of
+  them; live streams do not count, so how many run at once is limited
+  only by the peer's MAX_STREAMS, and the records stay within 128 plus
+  the streams the application keeps open.
+- A lower stream id of ours that the peer learns of only because a
+  higher one went out (RFC 9000 §3.2) keeps a record once reclaimed, so
+  data or a RESET_STREAM the peer sends on it still returns its
+  connection credit; such records do not hold back new streams.
 - Data or a RESET_STREAM for a recently reset stream that moves its
   final size is `Error::FinalSize`.
 

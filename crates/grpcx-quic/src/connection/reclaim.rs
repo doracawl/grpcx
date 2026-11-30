@@ -9,8 +9,10 @@
 //! window and stalls.
 
 use super::Connection;
+use super::flow::Reclaimed;
+use super::send_streams::recount;
 use super::stream_ids::is_local;
-use crate::Error;
+use crate::{Error, StreamId};
 
 impl Connection {
     /// STREAM / RESET_STREAM name a stream the peer sends on:
@@ -65,12 +67,13 @@ impl Connection {
         let Some(local) = self.flow.local else {
             return Ok(());
         };
-        let Some(&(counted, limit)) = self.flow.reclaimed.get(&sid) else {
+        let Some(&rec) = self.flow.reclaimed.get(&sid) else {
             // no record: the final size was known, and every
             // byte up to it counted, before the record went
             return Ok(());
         };
-        if end > limit {
+        let counted = rec.counted;
+        if end > rec.limit {
             return Err(Error::FlowControl);
         }
         if fin && end < counted {
@@ -82,12 +85,12 @@ impl Connection {
         }
         if fin {
             self.flow.reclaimed.remove(&sid);
-            if is_local(self.side, sid) {
+            if rec.capped {
                 self.flow.reclaimed_ours -= 1;
             }
             self.stream_done(sid);
-        } else {
-            self.flow.reclaimed.insert(sid, (counted.max(end), limit));
+        } else if let Some(r) = self.flow.reclaimed.get_mut(&sid) {
+            r.counted = counted.max(end);
         }
         Ok(())
     }
@@ -102,9 +105,6 @@ impl Connection {
         }
         if self.streams.contains_key(&sid) {
             self.flow_on_recv(sid, final_size, true)?;
-            if let Some(st) = self.streams.get_mut(&sid) {
-                st.fin_offset = Some(final_size);
-            }
             self.flow_release_unread(sid);
         } else if self.admit_stream(sid)? {
             // never seen: the stream opens and closes here
@@ -131,6 +131,28 @@ impl Connection {
         Ok(())
     }
 
+    /// Drop all local state for a finished stream (v1.3).
+    /// The caller asserts both directions are done — any
+    /// late-arriving frames for the id re-register a fresh
+    /// (empty) stream entry. Without this, long-lived
+    /// connections accumulate one dead `StreamState` per
+    /// RPC and every per-stream sweep degrades linearly.
+    pub fn close_stream(&mut self, stream: StreamId) {
+        let side = self.side;
+        if let Some(st) = self.streams.get_mut(&stream.0) {
+            if st.reapable() {
+                self.reclaim_stream(stream.0);
+            } else {
+                // Queued data not yet on the wire (or not
+                // yet acknowledged) — mark and let the
+                // 1-RTT builder reap once fully acked.
+                st.closing = true;
+                recount(side, stream.0, st, &mut self.flow.closed_unfinal_ours);
+                self.reap_pending = true;
+            }
+        }
+    }
+
     /// Drop the entry of `sid`: unread bytes return their
     /// credit, and a receive side whose final size is still
     /// to come is remembered for late bytes; the stream is
@@ -142,19 +164,53 @@ impl Connection {
         let Some(mut st) = self.streams.remove(&sid) else {
             return;
         };
-        // the peer cannot send on one of ours it never saw: no record
+        if st.unfinal_counted {
+            self.flow.closed_unfinal_ours -= 1;
+        }
+        // the peer cannot send on one of ours it does not know:
+        // no record until a higher id of ours names it
         let peer_sends = !is_local(side, sid) || (sid & 2 == 0 && st.opened);
         if self.flow.local.is_some() && peer_sends && st.fin_offset.is_none() {
             st.fc.init(sid, side, &self.flow);
-            self.flow
-                .reclaimed
-                .insert(sid, (st.fc.recv_highest, st.fc.recv_max));
-            if is_local(side, sid) {
+            let capped = is_local(side, sid);
+            self.flow.reclaimed.insert(
+                sid,
+                Reclaimed {
+                    counted: st.fc.recv_highest,
+                    limit: st.fc.recv_max,
+                    capped,
+                },
+            );
+            if capped {
                 self.flow.reclaimed_ours += 1;
             }
             return;
         }
         self.stream_done(sid);
+    }
+
+    /// Our bidirectional `sid`, reclaimed before the peer
+    /// knew it, is now open for the peer because a higher id
+    /// of ours went out: remember it so bytes the peer sends
+    /// on it still return their credit. It does not count
+    /// toward the bound on our new streams: the peer need
+    /// never finish a stream it only knows implicitly, and
+    /// there are only as many as the application opened and
+    /// closed unsent.
+    pub(super) fn record_implicit(&mut self, sid: u64) {
+        if self.flow.local.is_none() {
+            return;
+        }
+        let mut fc = super::flow::StreamFlow::default();
+        fc.init(sid, self.side, &self.flow);
+        self.flow.reclaimed.insert(
+            sid,
+            Reclaimed {
+                counted: 0,
+                limit: fc.recv_max,
+                capped: false,
+            },
+        );
     }
 
     /// `sid` has no entry and a known final size: a peer

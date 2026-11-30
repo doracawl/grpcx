@@ -49,6 +49,8 @@ mod hostile_tests;
 mod reclaim;
 mod send_streams;
 pub(crate) mod stream_ids;
+#[cfg(test)]
+mod unfinal_tests;
 use crate::cc::{cubic_k_ms, cubic_window};
 use crate::stream_state::{StreamState, crypto_accept, merge_span};
 use crate::varint::MAX_VARINT;
@@ -1029,27 +1031,6 @@ impl Connection {
         }
     }
 
-    /// Drop all local state for a finished stream (v1.3).
-    /// The caller asserts both directions are done — any
-    /// late-arriving frames for the id re-register a fresh
-    /// (empty) stream entry. Without this, long-lived
-    /// connections accumulate one dead `StreamState` per
-    /// RPC and every per-stream sweep degrades linearly.
-    pub fn close_stream(&mut self, stream: StreamId) {
-        if let Some(st) = self.streams.get_mut(&stream.0) {
-            let drained = st.reapable();
-            if drained {
-                self.reclaim_stream(stream.0);
-            } else {
-                // Queued data not yet on the wire (or not
-                // yet acknowledged) — mark and let the
-                // 1-RTT builder reap once fully acked.
-                st.closing = true;
-                self.reap_pending = true;
-            }
-        }
-    }
-
     /// Drain the sids whose stream life ended via reset
     /// since the last call (either direction, ours or the
     /// peer's) — the upper layer drops per-stream state.
@@ -1564,9 +1545,6 @@ impl Connection {
         }
         self.flow_on_recv(sid, end, fin)?;
         let st = self.streams.entry(sid).or_default();
-        if fin {
-            st.fin_offset = Some(end);
-        }
         // out-of-order segments are stored without overlap, so
         // they never hold more than the stream window
         let max_parked = st.fc.max_parked();

@@ -52,6 +52,7 @@ impl Connection {
         }
         st.reset_sent = true;
         st.closing = true;
+        super::send_streams::recount(self.side, sid, st, &mut self.flow.closed_unfinal_ours);
         // park the cursor at the end; queued retransmits go too
         st.send_cursor = st.pending_send.len();
         let final_size = st.sent_offset;

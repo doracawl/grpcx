@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 
 /// A client whose peer (the server) allows `bidi` of our
 /// streams and full credit.
-fn client_with_peer_limit(bidi: u64) -> Connection {
+pub(super) fn client_with_peer_limit(bidi: u64) -> Connection {
     let mut c = client();
     let peer = TransportParams {
         initial_max_streams_bidi: bidi,
@@ -34,7 +34,7 @@ fn sent_ctrl(c: &mut Connection) -> Vec<Frame> {
 }
 
 /// The control frames sent now that name a stream.
-fn sent_stream_ctrl(c: &mut Connection) -> Vec<Frame> {
+pub(super) fn sent_stream_ctrl(c: &mut Connection) -> Vec<Frame> {
     let mut sent = sent_ctrl(c);
     sent.retain(|f| super::send_streams::ctrl_stream(f).is_some());
     sent
@@ -154,7 +154,7 @@ fn a_peer_withholding_final_sizes_bounds_the_reclaimed_records() {
 /// A client with `DEFAULT_MAX_STREAMS_BIDI` streams of ours
 /// opened on the wire, cancelled and reclaimed, none with the
 /// peer's final size.
-fn client_owed_final_sizes() -> (Connection, Vec<StreamId>) {
+pub(super) fn client_owed_final_sizes() -> (Connection, Vec<StreamId>) {
     let mut c = client_with_peer_limit(1000);
     let mut ours = Vec::new();
     for _ in 0..DEFAULT_MAX_STREAMS_BIDI {
@@ -169,7 +169,7 @@ fn client_owed_final_sizes() -> (Connection, Vec<StreamId>) {
     (c, ours)
 }
 
-fn sent_spans(c: &mut Connection) -> Vec<super::RetransmitSpan> {
+pub(super) fn sent_spans(c: &mut Connection) -> Vec<super::RetransmitSpan> {
     let mut packet = Vec::new();
     let mut spans = Vec::new();
     c.push_new_stream_frames(&mut packet, 0, &mut spans)
