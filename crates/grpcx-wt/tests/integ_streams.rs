@@ -239,32 +239,24 @@ fn two_bidis_on_one_session_arrive_in_order() {
 }
 
 #[test]
-fn bad_stream_prefix_rejected_by_poll() {
+fn bidi_without_the_wt_signal_stays_an_h3_request() {
     let (mut client, mut server, _cs, mut ss) = established_session_pair();
 
-    // Bypass `Session::open_bi` — emit a malformed prefix (`0x53`
-    // instead of `0x54`) directly on a raw bidi so `poll` faces a
-    // bad-WT-type-byte case.
+    // Bypass `Session::open_bi`: a raw bidi that opens with `0x53`
+    // (not the `0x41` signal) is not WebTransport, so the session
+    // never claims it and L5 keeps it as a request stream.
     let sid = client.open_bi_raw();
     client.write_stream_raw(sid, &[0x53, 0x00], false).unwrap();
 
     let mut to_s: Vec<Vec<u8>> = Vec::new();
     let mut to_c: Vec<Vec<u8>> = Vec::new();
-    let mut err = None;
     for _ in 0..16 {
         let (a, b) = pump_pair(&mut client, &to_c, &mut server, &to_s);
         to_s = a;
         to_c = b;
-        match ss.poll(&mut server) {
-            Ok(()) => {}
-            Err(e) => {
-                err = Some(e);
-                break;
-            }
-        }
+        ss.poll(&mut server).unwrap();
     }
-    assert!(
-        matches!(err, Some(grpcx_wt::Error::BadStreamFrame)),
-        "poll must reject a bad WT stream prefix; got {err:?}"
-    );
+    assert!(ss.accept_bi().unwrap().is_none());
+    let req = server.accept_request().unwrap().expect("request stream");
+    assert_eq!(req.stream_id(), sid);
 }

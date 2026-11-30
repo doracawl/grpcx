@@ -942,6 +942,28 @@ WebTransport (RFC 9220) session layer over HTTP/3.
 - Capsule framer — `encode_close_capsule(code, reason, out)`,
   `decode_capsule`, `Capsule { Close, Unknown }`,
   `CAPSULE_TYPE_CLOSE_WEBTRANSPORT_SESSION = 0x2843`; rejects
+## grpcx-wt — Unreleased (browser WebTransport)
+
+### Changed
+- Bidirectional streams open with the `0x41` signal
+  (`write_wt_bidi_prefix` / `read_wt_bidi_prefix`); uni streams keep
+  type `0x54`. A bidi without the signal stays an HTTP/3 request.
+- The CONNECT response carries `sec-webtransport-http3-draft: draft02`.
+
+### Added
+- `Session::answer(h3, request, headers, path)` — answer a CONNECT the
+  caller accepted: `200` and a session for `path`, `404` for another
+  path, `400` for anything else.
+- `DRAIN_WEBTRANSPORT_SESSION`: `Capsule::Drain`,
+  `encode_drain_capsule`, `Session::drain`, `Session::is_draining`.
+- `Session::close_stream` releases a finished stream's state.
+
+### Fixed
+- A capsule declaring more than `MAX_CAPSULE_LEN` (16 KiB) is an error
+  instead of an unbounded wait.
+
+---
+
   reasons > 1024 bytes (RFC 9220 §5.3).
 - `Session::send_datagram` / `recv_datagram` — per-session unreliable
   datagrams; cross-session payloads surface as `Error::Internal` on

@@ -1,8 +1,8 @@
 //! WT stream prefix + datagram framing KAT.
 
 use grpcx_wt::{
-    Error, WT_STREAM_TYPE, read_wt_datagram, read_wt_stream_prefix, write_wt_datagram,
-    write_wt_stream_prefix,
+    Error, WT_STREAM_TYPE, read_wt_bidi_prefix, read_wt_datagram, read_wt_stream_prefix,
+    write_wt_bidi_prefix, write_wt_datagram, write_wt_stream_prefix,
 };
 
 // ============================================================
@@ -79,6 +79,22 @@ fn stream_prefix_truncated_after_type_rejected() {
 #[test]
 fn wt_stream_type_constant_is_0x54() {
     assert_eq!(WT_STREAM_TYPE, 0x54);
+}
+
+#[test]
+fn bidi_prefix_round_trip_and_rejections() {
+    let mut out = Vec::new();
+    write_wt_bidi_prefix(4, &mut out).unwrap();
+    // 0x41 needs the 2-byte varint form
+    assert_eq!(out, vec![0x40, 0x41, 0x04]);
+    out.extend_from_slice(b"xy");
+    assert_eq!(read_wt_bidi_prefix(&out), Ok((4, 3)));
+    // the uni type is not a bidi signal, and truncation is an error
+    let mut uni = Vec::new();
+    write_wt_stream_prefix(4, &mut uni).unwrap();
+    assert_eq!(read_wt_bidi_prefix(&uni), Err(Error::BadStreamFrame));
+    assert!(read_wt_bidi_prefix(&out[..2]).is_err());
+    assert!(read_wt_bidi_prefix(&[]).is_err());
 }
 
 // ============================================================
