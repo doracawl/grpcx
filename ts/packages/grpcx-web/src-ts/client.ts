@@ -47,6 +47,9 @@ export class Client {
    * `closeSend`, read with `for await` or `collect`, final metadata from `trailers`.
    */
   call(service: string, method: string, opts: CallOptions = {}): Call {
+    if (opts.maxMessageBytes !== undefined && !(opts.maxMessageBytes >= 0)) {
+      throw new GrpcError(StatusCode.InvalidArgument, `invalid maxMessageBytes ${opts.maxMessageBytes}`);
+    }
     const md = [...(opts.metadata ?? [])];
     if (opts.timeoutMs !== undefined) {
       if (!(opts.timeoutMs >= 0)) {

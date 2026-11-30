@@ -125,6 +125,9 @@ const tests = {
     for (const timeoutMs of [-1, NaN]) {
       await expectStatus(c.unary(SVC, "Echo", b(""), { timeoutMs }), StatusCode.InvalidArgument);
     }
+    for (const maxMessageBytes of [NaN, -1]) {
+      await expectStatus(c.unary(SVC, "Echo", b(""), { maxMessageBytes }), StatusCode.InvalidArgument);
+    }
     const huge = [["x-big", new Uint8Array(70000)]];
     await expectStatus(c.unary(SVC, "Echo", b(""), { metadata: huge }), StatusCode.InvalidArgument);
     // above setTimeout's range: no local timer, the call completes

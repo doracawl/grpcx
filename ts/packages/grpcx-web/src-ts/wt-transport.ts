@@ -82,47 +82,7 @@ export class WebTransportTransport implements Transport {
     const reader = bidi.readable.getReader();
     this.calls.add(call);
     void this.readLoop(call, reader);
-    let writeClosed = false;
-    return {
-      write: async (type, end, payload) => {
-        await writer.ready;
-        const done = writer.write(encodeRecord(encodeMuxFrame(CALL_SID, type, end, payload)));
-        if (end) {
-          writeClosed = true;
-          await done;
-          await writer.close();
-        } else {
-          done.catch(() => {});
-        }
-      },
-      reset: () => {
-        // after the client half-closed, cancelling the read side
-        // (STOP_SENDING) is the only signal left; a send side blocked on
-        // flow control could not deliver an RST record, so it is reset
-        if (!writeClosed) {
-          writeClosed = true;
-          if ((writer.desiredSize ?? 0) > 0) {
-            writer
-              .write(encodeRecord(encodeMuxFrame(CALL_SID, MUX_RST, false, EMPTY)))
-              .then(() => writer.close())
-              .catch(() => {});
-          } else {
-            writer.abort().catch(() => {});
-          }
-        }
-        reader.cancel().catch(() => {});
-      },
-      release: () => {
-        // a call that ended with its send side open (an error status, or
-        // OK before closeSend) resets that side: it frees the stream and
-        // settles any write waiting on flow control
-        if (!writeClosed) {
-          writeClosed = true;
-          writer.abort().catch(() => {});
-        }
-        this.calls.delete(call);
-      },
-    };
+    return new StreamSink(writer, reader, () => this.calls.delete(call));
   }
 
   close(): void {
@@ -160,5 +120,61 @@ export class WebTransportTransport implements Transport {
     this.dead = err;
     for (const c of [...this.calls]) c.fail(err);
     this.calls.clear();
+  }
+}
+
+/** One call's stream. A send side not yet fully closed is reset when the call ends. */
+class StreamSink implements CallSink {
+  private state: "open" | "closing" | "closed" = "open";
+
+  constructor(
+    private readonly writer: WritableStreamDefaultWriter<Uint8Array>,
+    private readonly reader: ReadableStreamDefaultReader<Uint8Array>,
+    private readonly forget: () => void,
+  ) {}
+
+  async write(type: number, end: boolean, payload: Uint8Array): Promise<void> {
+    await this.writer.ready;
+    const done = this.writer.write(encodeRecord(encodeMuxFrame(CALL_SID, type, end, payload)));
+    if (!end) {
+      done.catch(() => {});
+      return;
+    }
+    this.state = "closing";
+    await done;
+    await this.writer.close();
+    this.state = "closed";
+  }
+
+  reset(): void {
+    // with room on the send side an RST record goes out before the FIN; a
+    // side blocked on flow control (or mid-close) could not deliver it, so
+    // it is reset; once closed, cancelling the read side (STOP_SENDING) is
+    // the only signal left
+    if (this.state === "open" && (this.writer.desiredSize ?? 0) > 0) {
+      this.state = "closing";
+      this.writer
+        .write(encodeRecord(encodeMuxFrame(CALL_SID, MUX_RST, false, EMPTY)))
+        .then(() => this.writer.close())
+        .then(() => {
+          this.state = "closed";
+        })
+        .catch(() => {});
+    } else {
+      this.abortSend();
+    }
+    this.reader.cancel().catch(() => {});
+  }
+
+  release(): void {
+    // frees the stream and settles any write waiting on flow control
+    this.abortSend();
+    this.forget();
+  }
+
+  private abortSend(): void {
+    if (this.state === "closed") return;
+    this.state = "closed";
+    this.writer.abort().catch(() => {});
   }
 }
