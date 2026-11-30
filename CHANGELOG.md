@@ -608,6 +608,39 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   truly idle pumps. `pump_with(incoming, allow_pure_ack)` exposes the
   control.
 - `Connection::set_datagram_budget(plaintext_budget)` — configurable
+### Added (browser interop)
+- Connection ids are random (`random_cid`, `LOCAL_CID_LEN` = 8) on
+  both sides; a client's ids no longer derive from the server name.
+  `QuicConnection::new_server_with_cid` takes the id a router picked,
+  and `local_cid()` reports it.
+- RFC 9000 §7.3 id parameters: a client announces
+  `initial_source_connection_id`; a server starts TLS when the first
+  Initial arrives and announces `original_destination_connection_id`
+  and `initial_source_connection_id`; both sides announce
+  `max_datagram_frame_size` (65535). Each side checks the peer's ids
+  and fails with `Error::TransportParameter` on a mismatch. Opaque
+  (non-parameter) bytes on either side skip all of this, as before.
+- Initial and Handshake packets are acknowledged, and CRYPTO data is
+  cut into packets of at most 1100 bytes in both levels, so a
+  certificate chain or a ClientHello larger than one packet works.
+
+### Fixed (browser interop)
+- A datagram with several coalesced packets is read packet by packet
+  (RFC 9000 §12.2), and keys one packet unlocks open the next.
+- Truncated packet numbers (1 to 4 bytes) are expanded against the
+  largest received at each level (RFC 9000 §A.3); only 4-byte numbers
+  worked before.
+- A ClientHello spread over several Initial packets, with its CRYPTO
+  frames out of order, is reassembled (a real Chrome first flight is
+  a test fixture).
+- Packets that fail to decrypt, or whose length field overruns the
+  datagram, are dropped instead of failing the connection (RFC 9001
+  §5.5); a CONNECTION_CLOSE from the peer ends the connection with
+  `Error::ConnectionClosed`.
+- TLS output after the 1-RTT keys (session tickets) goes out in 1-RTT
+  CRYPTO frames, and a client feeds received 1-RTT CRYPTO to TLS;
+  tickets were sent at the Handshake level.
+
   1-RTT plaintext budget (default raised from 1100 to 1350).
 - `Connection::close_stream` — soft-close; the entry is reaped once
   its send queue fully drains onto the wire.
@@ -701,6 +734,8 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   `quic::key_iv_hp` — RFC 9001 §5 QUIC v1 key derivation hooks plus
   `Hkdf::<H>::from_prk` for TLS 1.3 / QUIC traffic-secret expansion.
 - TLS 1.3 connection wrapper — `TlsConfig::{client, server, set_alpn,
+- `fill_random(out)` — bytes from the operating system's CSPRNG.
+- `TlsConfig` is `Clone` (a server config shares its `ServerConfig`).
   add_root_cert}`, `ClientHandshake` / `ServerHandshake` /
   `TlsConnection` with `encrypt_app_data` / `decrypt_app_data` /
   `key_update` / `alpn_protocol`. Backed by `rustls 0.23` (interim

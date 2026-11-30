@@ -3,11 +3,11 @@
 //! (the server) initiates bidi ids 1, 5, 9… and uni ids
 //! 3, 7…; the client's own ids are 0, 4… and 2, 6….
 
-use super::{Connection, EncryptionLevel};
+use super::Connection;
+use super::hs_plane::Level;
 use crate::frame::Frame;
-use crate::packet::{LongHeader, LongHeaderType};
 use crate::transport_params::TransportParams;
-use crate::{ConnectionId, Error, StreamId};
+use crate::{Error, StreamId};
 use alloc::vec;
 use alloc::vec::Vec;
 use grpcx_crypto::TlsConfig;
@@ -271,25 +271,7 @@ fn stream_data_past_2_62_is_refused() {
 }
 
 fn crypto(c: &mut Connection, offset: u64, len: usize) -> Result<(), Error> {
-    let cid = ConnectionId {
-        bytes: [0; 20],
-        len: 0,
-    };
-    let long = LongHeader {
-        type_: LongHeaderType::Initial,
-        version: 1,
-        dcid: cid,
-        scid: cid,
-        token: None,
-        payload_len: 0,
-        packet_number: 0,
-        pn_len: 1,
-    };
-    let frame = Frame::Crypto {
-        offset,
-        data: vec![7u8; len],
-    };
-    c.dispatch_frames(EncryptionLevel::Initial, &[frame], &long)
+    c.on_crypto(Level::Initial, offset, &vec![7u8; len])
 }
 
 #[test]
@@ -325,7 +307,11 @@ fn crypto_segments_never_hold_more_than_the_cap() {
         }
     }
     assert!(refused > 0);
-    let parked: usize = c.initial_crypto_oob.values().map(Vec::len).sum();
+    let parked: usize = c.crypto[Level::Initial as usize]
+        .oob
+        .values()
+        .map(Vec::len)
+        .sum();
     assert!(parked <= 64 * 1024, "{parked} bytes parked");
     // many holes are refused too, before the byte cap
     let mut c = client();
