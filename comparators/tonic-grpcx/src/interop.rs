@@ -11,10 +11,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+// tonic-build generated code returns tonic::Status, whose size is fixed upstream
+#[allow(clippy::result_large_err)]
 pub mod echo {
     tonic::include_proto!("echo.v1");
 }
 
+// tonic-build generated code returns tonic::Status, whose size is fixed upstream
+#[allow(clippy::result_large_err)]
 pub mod probe2 {
     tonic::include_proto!("probe2.v1");
 }
