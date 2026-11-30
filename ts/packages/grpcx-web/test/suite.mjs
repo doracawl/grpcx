@@ -111,6 +111,25 @@ const tests = {
     await expectStatus(p, StatusCode.Cancelled);
     await stillWorks(c);
   },
+  async "a call ending with its send side open frees its stream"(c) {
+    // the test server answers only after the request stream ends, so the
+    // call ends locally (deadline) with its send side still open
+    const call = c.clientStreaming(SVC, "Collect", { timeoutMs: 200 });
+    await call.send(b("x"));
+    await expectStatus(call.response(), StatusCode.DeadlineExceeded);
+    await expectStatus(call.send(b("y")), StatusCode.Cancelled);
+    // more calls than a browser's default limit of concurrent streams
+    for (let i = 0; i < 120; i++) await stillWorks(c);
+  },
+  async "invalid options are INVALID_ARGUMENT"(c) {
+    for (const timeoutMs of [-1, NaN]) {
+      await expectStatus(c.unary(SVC, "Echo", b(""), { timeoutMs }), StatusCode.InvalidArgument);
+    }
+    const huge = [["x-big", new Uint8Array(70000)]];
+    await expectStatus(c.unary(SVC, "Echo", b(""), { metadata: huge }), StatusCode.InvalidArgument);
+    // above setTimeout's range: no local timer, the call completes
+    check(s(await c.unary(SVC, "Echo", b("far"), { timeoutMs: 2 ** 31 })) === "far", "far deadline");
+  },
   async "unread responses: stream transports pause, ws-mux caps"(c) {
     const call = c.serverStreaming(SVC, "Big", b("200"), { highWaterMark: 64 * 1024 });
     await new Promise((r) => setTimeout(r, 300));

@@ -1,5 +1,7 @@
-// request header list and trailer parsing, byte-identical with the rust
-// `encode_request_headers` / `parse_trailers`
+// the request header list is byte-identical with the rust
+// `encode_request_headers`; trailer parsing follows `parse_trailers`, except
+// that the response's own `:status` and `content-type` (present in a
+// trailers-only section) are not passed on as trailing metadata
 
 import { GrpcError, type Metadata, StatusCode } from "./status.js";
 
@@ -88,7 +90,7 @@ export function parseStatus(section: Metadata): ParsedStatus {
   for (const [name, value] of section) {
     if (name === "grpc-status") {
       const text = utf8Lossy.decode(value);
-      const n = /^[0-9]{1,2}$/.test(text) ? Number(text) : NaN;
+      const n = /^\+?[0-9]+$/.test(text) ? Number(text) : NaN;
       if (!(n >= 0 && n <= 16)) {
         throw new GrpcError(StatusCode.Internal, "grpc-status out of range");
       }

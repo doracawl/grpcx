@@ -14,50 +14,76 @@ export function encodeMessage(payload: Uint8Array): Uint8Array {
   return out;
 }
 
-export function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
-  if (a.length === 0) return b;
-  const out = new Uint8Array(a.length + b.length);
-  out.set(a, 0);
-  out.set(b, a.length);
-  return out;
-}
-
 /**
- * Incremental decoder for a stream of length-prefixed
- * messages. Truncation is pending, never an error; a bad
- * flag or an oversized declared length is.
+ * Splits a byte stream into length-prefixed units. Each body is allocated
+ * once at its declared length and filled in place, so input arriving in
+ * small chunks is copied once.
  */
-export class MessageDecoder {
-  private pending: Uint8Array = new Uint8Array(0);
+export class FrameReader {
+  private readonly head: Uint8Array;
+  private headFill = 0;
+  private body: Uint8Array | undefined;
+  private bodyFill = 0;
 
-  constructor(private readonly maxMessageBytes = DEFAULT_MAX_MESSAGE_BYTES) {}
+  /** `bodyLen` reads (and validates) the body length from a full header. */
+  constructor(
+    private readonly headLen: number,
+    private readonly bodyLen: (head: DataView) => number,
+  ) {
+    this.head = new Uint8Array(headLen);
+  }
 
   get pendingBytes(): number {
-    return this.pending.length;
+    return this.headFill + this.bodyFill;
   }
 
   push(chunk: Uint8Array): Uint8Array[] {
-    const buf = concatBytes(this.pending, chunk);
-    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
     const out: Uint8Array[] = [];
     let off = 0;
-    while (buf.length - off >= FRAME_HEADER_LEN) {
-      const flag = buf[off];
+    while (off < chunk.length) {
+      if (this.body === undefined) {
+        const n = Math.min(this.headLen - this.headFill, chunk.length - off);
+        this.head.set(chunk.subarray(off, off + n), this.headFill);
+        this.headFill += n;
+        off += n;
+        if (this.headFill < this.headLen) break;
+        this.body = new Uint8Array(this.bodyLen(new DataView(this.head.buffer)));
+      }
+      const n = Math.min(this.body.length - this.bodyFill, chunk.length - off);
+      this.body.set(chunk.subarray(off, off + n), this.bodyFill);
+      this.bodyFill += n;
+      off += n;
+      if (this.bodyFill === this.body.length) {
+        out.push(this.body);
+        this.body = undefined;
+        this.headFill = 0;
+        this.bodyFill = 0;
+      }
+    }
+    return out;
+  }
+}
+
+/**
+ * Incremental decoder for a stream of length-prefixed gRPC messages.
+ * Truncation is pending, never an error; a bad flag or a declared length
+ * over the cap is.
+ */
+export class MessageDecoder extends FrameReader {
+  constructor(maxMessageBytes = DEFAULT_MAX_MESSAGE_BYTES) {
+    super(FRAME_HEADER_LEN, (head) => {
+      const flag = head.getUint8(0);
       if (flag === 1) {
         throw new GrpcError(StatusCode.Internal, "unexpected compressed response");
       }
       if (flag !== 0) {
         throw new GrpcError(StatusCode.Internal, "invalid gRPC compressed-flag");
       }
-      const len = view.getUint32(off + 1);
-      if (len > this.maxMessageBytes) {
+      const len = head.getUint32(1);
+      if (len > maxMessageBytes) {
         throw new GrpcError(StatusCode.ResourceExhausted, `message of ${len} bytes exceeds the cap`);
       }
-      if (buf.length - off - FRAME_HEADER_LEN < len) break;
-      out.push(buf.slice(off + FRAME_HEADER_LEN, off + FRAME_HEADER_LEN + len));
-      off += FRAME_HEADER_LEN + len;
-    }
-    this.pending = off === buf.length ? new Uint8Array(0) : buf.slice(off);
-    return out;
+      return len;
+    });
   }
 }

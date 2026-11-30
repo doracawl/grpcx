@@ -29,6 +29,7 @@ export interface WebTransportOptions {
 type WebTransportOptions_ = ConstructorParameters<typeof WebTransport>[1];
 
 const CALL_SID = 1;
+const RECORD_SLACK = 64 * 1024;
 const EMPTY = new Uint8Array(0);
 
 export class WebTransportTransport implements Transport {
@@ -96,17 +97,29 @@ export class WebTransportTransport implements Transport {
       },
       reset: () => {
         // after the client half-closed, cancelling the read side
-        // (STOP_SENDING) is the only signal left
+        // (STOP_SENDING) is the only signal left; a send side blocked on
+        // flow control could not deliver an RST record, so it is reset
         if (!writeClosed) {
           writeClosed = true;
-          writer
-            .write(encodeRecord(encodeMuxFrame(CALL_SID, MUX_RST, false, EMPTY)))
-            .then(() => writer.close())
-            .catch(() => {});
+          if ((writer.desiredSize ?? 0) > 0) {
+            writer
+              .write(encodeRecord(encodeMuxFrame(CALL_SID, MUX_RST, false, EMPTY)))
+              .then(() => writer.close())
+              .catch(() => {});
+          } else {
+            writer.abort().catch(() => {});
+          }
         }
         reader.cancel().catch(() => {});
       },
       release: () => {
+        // a call that ended with its send side open (an error status, or
+        // OK before closeSend) resets that side: it frees the stream and
+        // settles any write waiting on flow control
+        if (!writeClosed) {
+          writeClosed = true;
+          writer.abort().catch(() => {});
+        }
         this.calls.delete(call);
       },
     };
@@ -117,7 +130,8 @@ export class WebTransportTransport implements Transport {
   }
 
   private async readLoop(call: Call, reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
-    const records = new RecordDecoder();
+    // one record holds one mux frame: a header list or one message
+    const records = new RecordDecoder(call.maxMessageBytes + RECORD_SLACK);
     try {
       for (;;) {
         await call.readyForMore();

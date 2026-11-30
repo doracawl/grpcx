@@ -2,6 +2,7 @@
 // one frame per WebSocket binary message (ws-mux) or per
 // `u32-BE length || frame` record (tcp-mux shell, used on WebTransport streams)
 
+import { FrameReader } from "./grpc-frame.js";
 import type { Metadata } from "./status.js";
 
 export const MUX_HEADERS = 0x01;
@@ -116,27 +117,12 @@ export function encodeRecord(frame: Uint8Array): Uint8Array {
 }
 
 /** Split a byte stream into tcp-mux records (mux frames). */
-export class RecordDecoder {
-  private pending: Uint8Array = new Uint8Array(0);
-
-  push(chunk: Uint8Array): Uint8Array[] {
-    let buf = chunk;
-    if (this.pending.length > 0) {
-      buf = new Uint8Array(this.pending.length + chunk.length);
-      buf.set(this.pending, 0);
-      buf.set(chunk, this.pending.length);
-    }
-    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-    const out: Uint8Array[] = [];
-    let off = 0;
-    while (buf.length - off >= 4) {
-      const len = view.getUint32(off);
-      if (len > MAX_RECORD) throw new MuxError("tcp-mux: record exceeds size cap");
-      if (buf.length - off - 4 < len) break;
-      out.push(buf.slice(off + 4, off + 4 + len));
-      off += 4 + len;
-    }
-    this.pending = off === buf.length ? new Uint8Array(0) : buf.slice(off);
-    return out;
+export class RecordDecoder extends FrameReader {
+  constructor(maxRecord = MAX_RECORD) {
+    super(4, (head) => {
+      const len = head.getUint32(0);
+      if (len > maxRecord) throw new MuxError("tcp-mux: record exceeds size cap");
+      return len;
+    });
   }
 }

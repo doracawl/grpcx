@@ -1,7 +1,7 @@
 // one rpc, transport-neutral: request frames go out through a CallSink,
 // response mux frames come in through onFrame
 
-import { encodeMessage, MessageDecoder } from "./grpc-frame.js";
+import { DEFAULT_MAX_MESSAGE_BYTES, encodeMessage, MessageDecoder } from "./grpc-frame.js";
 import { hasHeader, parseStatus } from "./headers.js";
 import {
   decodeHeaderList,
@@ -13,6 +13,8 @@ import {
   MuxError,
 } from "./mux.js";
 import { GrpcError, type Metadata, StatusCode } from "./status.js";
+
+const MAX_TIMER_MS = 0x7fff_ffff;
 
 /** How a transport carries one call's outbound frames. */
 export interface CallSink {
@@ -51,6 +53,10 @@ export class Call implements AsyncIterable<Uint8Array> {
   private writeChain: Promise<void> = Promise.resolve();
   private pullWaiter: (() => void) | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private settleWrites!: () => void;
+  private readonly ended = new Promise<void>((res) => {
+    this.settleWrites = res;
+  });
   private readonly onAbort = () => this.cancel();
 
   constructor(
@@ -58,6 +64,13 @@ export class Call implements AsyncIterable<Uint8Array> {
     headers: Metadata,
     private readonly opts: CallOptions,
   ) {
+    // encode first: a bad header must not leave a timer or listener behind
+    let headerList: Uint8Array;
+    try {
+      headerList = encodeHeaderList(headers);
+    } catch (e) {
+      throw new GrpcError(StatusCode.InvalidArgument, (e as Error).message);
+    }
     this.decoder = new MessageDecoder(opts.maxMessageBytes);
     this.responses = new ReadableStream<Uint8Array>(
       {
@@ -78,7 +91,9 @@ export class Call implements AsyncIterable<Uint8Array> {
     // the error also reaches the reader of `responses`; a caller that only
     // iterates must not see an unhandled rejection here
     this.trailers.catch(() => {});
-    if (opts.timeoutMs !== undefined) {
+    // setTimeout fires at once above 2^31-1 ms; such a deadline is left to
+    // the server through grpc-timeout
+    if (opts.timeoutMs !== undefined && opts.timeoutMs <= MAX_TIMER_MS) {
       this.timer = setTimeout(
         () => this.abort(new GrpcError(StatusCode.DeadlineExceeded, "deadline exceeded")),
         opts.timeoutMs,
@@ -90,7 +105,7 @@ export class Call implements AsyncIterable<Uint8Array> {
       opts.signal?.addEventListener("abort", this.onAbort, { once: true });
     }
     sink.catch((e: unknown) => this.fail(asGrpcError(e)));
-    this.enqueueWrite(MUX_HEADERS, false, encodeHeaderList(headers)).catch(() => {});
+    this.enqueueWrite(MUX_HEADERS, false, headerList).catch(() => {});
   }
 
   /** Send one request message; resolves when the transport accepts more. */
@@ -151,6 +166,11 @@ export class Call implements AsyncIterable<Uint8Array> {
     });
   }
 
+  /** Cap on one response message. */
+  get maxMessageBytes(): number {
+    return this.opts.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES;
+  }
+
   get isDone(): boolean {
     return this.done;
   }
@@ -197,11 +217,11 @@ export class Call implements AsyncIterable<Uint8Array> {
 
   private complete(section: Metadata): void {
     const st = parseStatus(section);
-    if (this.decoder.pendingBytes > 0) {
-      throw new GrpcError(StatusCode.Internal, "truncated response message");
-    }
     if (st.code !== StatusCode.Ok) {
       return this.fail(new GrpcError(st.code, st.message, st.trailers));
+    }
+    if (this.decoder.pendingBytes > 0) {
+      throw new GrpcError(StatusCode.Internal, "truncated response message");
     }
     this.finish();
     this.controller.close();
@@ -217,6 +237,7 @@ export class Call implements AsyncIterable<Uint8Array> {
 
   private finish(): void {
     this.done = true;
+    this.settleWrites();
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.opts.signal?.removeEventListener("abort", this.onAbort);
     this.pullWaiter?.();
@@ -233,7 +254,8 @@ export class Call implements AsyncIterable<Uint8Array> {
       if (this.done) throw this.doneError();
       const sink = await this.sink;
       try {
-        await sink.write(type, end, payload);
+        // a write blocked on flow control must still settle once the call ends
+        await Promise.race([sink.write(type, end, payload), this.ended]);
       } catch (e) {
         // a finished call tears its stream down; late write errors are moot
         if (!this.done) throw asGrpcError(e);

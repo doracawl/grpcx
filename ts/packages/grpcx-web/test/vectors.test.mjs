@@ -8,6 +8,8 @@ import { join } from "node:path";
 
 import {
   buildRequestHeaders,
+  Call,
+  GrpcError,
   decodeHeaderList,
   decodeMuxFrame,
   encodeHeaderList,
@@ -122,4 +124,29 @@ test("grpc-timeout", () => {
   for (const ms of [0, 50, 1_500, 99_999, 100_000, 200_000_000, 7_200_000_000_000]) {
     assert.equal(encodeTimeout(ms), s(v[`timeout-ms-${ms}`]), `ms ${ms}`);
   }
+});
+
+test("decoders take input one byte at a time", () => {
+  const rec = v["record-data-hello-end-sid1"];
+  const recs = new RecordDecoder();
+  const got = [];
+  for (const byte of rec) got.push(...recs.push(Uint8Array.of(byte)));
+  assert.deepEqual(got, [v["mux-data-hello-end-sid1"]]);
+  const msgs = new MessageDecoder();
+  const wire = v["mux-data-two-messages-sid7"].subarray(5);
+  const out = [];
+  for (const byte of wire) out.push(...msgs.push(Uint8Array.of(byte)));
+  assert.deepEqual(out.map(s), ["a", "bc"]);
+  assert.equal(msgs.pendingBytes, 0);
+});
+
+test("a non-OK status wins over a truncated message", async () => {
+  const sink = { write: async () => {}, reset() {}, release() {} };
+  const call = new Call(Promise.resolve(sink), [], {});
+  const h = decodeMuxFrame(v["mux-response-headers-sid1"]);
+  call.onFrame(h.type, h.end, h.payload);
+  call.onFrame(MUX_DATA, false, Uint8Array.of(0, 0, 0, 0, 9, 1, 2));
+  const t = decodeMuxFrame(v["mux-trailers-denied-sid1"]);
+  call.onFrame(t.type, t.end, t.payload);
+  await assert.rejects(call.trailers, (e) => e instanceof GrpcError && e.code === 7);
 });

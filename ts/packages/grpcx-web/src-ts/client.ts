@@ -49,6 +49,9 @@ export class Client {
   call(service: string, method: string, opts: CallOptions = {}): Call {
     const md = [...(opts.metadata ?? [])];
     if (opts.timeoutMs !== undefined) {
+      if (!(opts.timeoutMs >= 0)) {
+        throw new GrpcError(StatusCode.InvalidArgument, `invalid timeoutMs ${opts.timeoutMs}`);
+      }
       md.push(["grpc-timeout", utf8.encode(encodeTimeout(opts.timeoutMs))]);
     }
     const headers = buildRequestHeaders(service, method, this.transport.authority, md);
