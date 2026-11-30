@@ -295,6 +295,11 @@ pub struct Connection {
     stream_ids: StreamIds,
 }
 
+/// Received 1-RTT ranges kept for ACKs: every packet lost for
+/// good leaves a hole forever, so the oldest ranges go (the
+/// peer has long since declared those packets lost).
+const MAX_ACK_RANGES: usize = 32;
+
 /// RFC 9002 §6.1.1 kPacketThreshold — a packet this many
 /// numbers below the largest-acknowledged without its own
 /// ACK is declared lost.
@@ -1233,6 +1238,9 @@ impl Connection {
         // send one (a pure-ACK packet acknowledging a
         // pure-ACK packet would ping-pong forever).
         merge_span(&mut self.recv_pn_ranges, pn, pn + 1);
+        if self.recv_pn_ranges.len() > MAX_ACK_RANGES {
+            self.recv_pn_ranges.remove(0);
+        }
         if ack_eliciting {
             self.ack_pending = true;
         }

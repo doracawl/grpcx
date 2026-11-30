@@ -637,6 +637,8 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   datagram, are dropped instead of failing the connection (RFC 9001
   §5.5); a CONNECTION_CLOSE from the peer ends the connection with
   `Error::ConnectionClosed`.
+- The received 1-RTT packet-number ranges kept for ACKs are capped at
+  32: every packet lost for good used to leave a range forever.
 - TLS output after the 1-RTT keys (session tickets) goes out in 1-RTT
   CRYPTO frames, and a client feeds received 1-RTT CRYPTO to TLS;
   tickets were sent at the Handshake level.
