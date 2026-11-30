@@ -314,17 +314,9 @@ impl Ring {
     /// `min_complete` CQEs are available. Wakes an idle SQPOLL thread,
     /// which would otherwise never take the SQEs this waits on.
     pub fn submit_and_wait(&self, to_submit: u32, min_complete: u32) -> IoResult<i32> {
-        let wake = if self.sq_needs_wakeup() {
-            IORING_ENTER_SQ_WAKEUP
-        } else {
-            0
-        };
-        raw::io_uring_enter(
-            self.fd,
-            to_submit,
-            min_complete,
-            IORING_ENTER_GETEVENTS | wake,
-        )
+        let wake = IORING_ENTER_SQ_WAKEUP * u32::from(self.sq_needs_wakeup());
+        let flags = IORING_ENTER_GETEVENTS | wake;
+        raw::io_uring_enter(self.fd, to_submit, min_complete, flags)
     }
 
     /// Fast-path submit for SQPOLL rings: no syscall while the kernel
