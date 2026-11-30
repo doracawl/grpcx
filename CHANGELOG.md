@@ -555,6 +555,30 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
 
 ---
 
+## grpcx-crypto — Unreleased (certificate reload)
+
+### Added
+- `pem` module — RFC 7468 PEM reading: `certificates()` (every
+  `CERTIFICATE` block, leaf first) and `private_key()` (PKCS#8, SEC1
+  or PKCS#1). Base64 comes from the in-workspace `base64-rfc4648`
+  stone.
+- `TlsConfig::server_from_pem(cert_pem, key_pem)` — server config from
+  PEM; the key must provably match the leaf certificate (an
+  undeterminable match is refused) and the leaf must be inside its
+  validity window.
+- `ReloadableTls` (Unix) — a server config backed by a certificate
+  file and a key file. `from_files(cert, key)`, `current()` (an
+  `Arc<TlsConfig>`; connections keep the one they were created with),
+  `reload()` (re-reads the paths exactly as given, so an atomically
+  swapped `current -> certs.<ts>` link is followed; on any failure the
+  previous pair keeps serving and the reason is returned as
+  `CertLoadError`), `check_changed()` (reloads only when the text of a
+  link on either path or the identity of either file changed since the
+  last attempt), `set_alpn()`, `validity()`. No signal handler or file
+  watcher is installed; the server decides when to call these.
+
+---
+
 ## grpcx-crypto 1.3.1 — 2026-06-12
 
 ### Added

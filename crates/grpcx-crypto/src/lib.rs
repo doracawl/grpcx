@@ -29,6 +29,13 @@ pub mod __fuzz_helpers;
 
 pub mod quic_handshake;
 
+pub mod pem;
+#[cfg(unix)]
+mod reload;
+mod x509;
+#[cfg(unix)]
+pub use reload::{CertLoadError, ReloadableTls};
+
 mod sealed {
     /// Private super-trait: prevents external `impl` of [`super::Hash`]
     /// / [`super::Aead`]. The crate's own concrete types are the only
