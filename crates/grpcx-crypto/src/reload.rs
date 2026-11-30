@@ -5,126 +5,18 @@
 //! server calls [`ReloadableTls::reload`] on its own trigger (for
 //! example SIGHUP after a certificate rotation) and may call
 //! [`ReloadableTls::check_changed`] on a timer as a backstop.
+//! Unix only: changes are detected through device and inode
+//! numbers.
 //! Connections hold the configuration they were created with, so
 //! a reload affects only connections accepted afterwards.
 
-use crate::pem::{self, KeyEncoding, PemError};
+use crate::TlsConfig;
+use crate::pem_config::{CertLoadError, now_unix, read, server_from_pem_at};
 use crate::tls_impl::ConfigInner;
-use crate::{TlsConfig, x509};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use rustls::pki_types::{
-    CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
-};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-
-/// Why a certificate/key pair was not loaded.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CertLoadError {
-    /// A file could not be read.
-    Read {
-        /// The path as given.
-        path: PathBuf,
-        /// The I/O error kind.
-        kind: std::io::ErrorKind,
-    },
-    /// A PEM file is malformed or lacks the expected block.
-    Pem(PemError),
-    /// The leaf certificate does not parse, or rustls rejected the
-    /// chain or key.
-    BadCertificate,
-    /// The private key does not belong to the leaf certificate.
-    KeyMismatch,
-    /// The leaf certificate's `notBefore` (Unix seconds) is in the
-    /// future.
-    NotYetValid(i64),
-    /// The leaf certificate's `notAfter` (Unix seconds) has passed.
-    Expired(i64),
-}
-
-impl core::fmt::Display for CertLoadError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            CertLoadError::Read { path, kind } => write!(f, "read {}: {kind}", path.display()),
-            CertLoadError::Pem(e) => write!(f, "pem: {e:?}"),
-            CertLoadError::BadCertificate => f.write_str("certificate or key rejected"),
-            CertLoadError::KeyMismatch => f.write_str("private key does not match certificate"),
-            CertLoadError::NotYetValid(t) => write!(f, "certificate not valid before {t}"),
-            CertLoadError::Expired(t) => write!(f, "certificate expired at {t}"),
-        }
-    }
-}
-
-impl From<PemError> for CertLoadError {
-    fn from(e: PemError) -> Self {
-        CertLoadError::Pem(e)
-    }
-}
-
-fn now_unix() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
-
-impl TlsConfig {
-    /// Server config from a PEM certificate chain (leaf first) and
-    /// a PEM private key (PKCS#8, SEC1 or PKCS#1). Unlike
-    /// [`TlsConfig::server`], the key must provably belong to the
-    /// leaf certificate and the leaf must be inside its validity
-    /// window now.
-    ///
-    /// # Errors
-    /// See [`CertLoadError`].
-    pub fn server_from_pem(cert_pem: &[u8], key_pem: &[u8]) -> Result<Self, CertLoadError> {
-        server_from_pem_at(cert_pem, key_pem, now_unix()).map(|(c, _)| c)
-    }
-}
-
-/// [`TlsConfig::server_from_pem`] at a given clock; also returns
-/// the leaf's validity window.
-fn server_from_pem_at(
-    cert_pem: &[u8],
-    key_pem: &[u8],
-    now: i64,
-) -> Result<(TlsConfig, (i64, i64)), CertLoadError> {
-    let chain = pem::certificates(cert_pem)?;
-    let (enc, key) = pem::private_key(key_pem)?;
-    let window = x509::validity(&chain[0]).map_err(|_| CertLoadError::BadCertificate)?;
-    if now < window.0 {
-        return Err(CertLoadError::NotYetValid(window.0));
-    }
-    if now > window.1 {
-        return Err(CertLoadError::Expired(window.1));
-    }
-    let key: PrivateKeyDer<'static> = match enc {
-        KeyEncoding::Pkcs8 => PrivatePkcs8KeyDer::from(key).into(),
-        KeyEncoding::Sec1 => PrivateSec1KeyDer::from(key).into(),
-        KeyEncoding::Pkcs1 => PrivatePkcs1KeyDer::from(key).into(),
-    };
-    let chain: Vec<CertificateDer<'static>> = chain.into_iter().map(CertificateDer::from).collect();
-    let provider = rustls::crypto::ring::default_provider();
-    let signing = provider
-        .key_provider
-        .load_private_key(key.clone_key())
-        .map_err(|_| CertLoadError::BadCertificate)?;
-    // rustls itself lets an undeterminable match through; here an
-    // unprovable match is a mismatch
-    rustls::sign::CertifiedKey::new(chain.clone(), signing)
-        .keys_match()
-        .map_err(|_| CertLoadError::KeyMismatch)?;
-    let config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .map_err(|_| CertLoadError::BadCertificate)?;
-    Ok((
-        TlsConfig {
-            inner: ConfigInner::Server(Arc::new(config)),
-        },
-        window,
-    ))
-}
 
 /// What the two paths currently resolve through: the text of every
 /// symbolic link on the way (as `readlink` returns it, never a
@@ -157,13 +49,6 @@ fn origin(paths: [&Path; 2]) -> Origin {
     o
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, CertLoadError> {
-    std::fs::read(path).map_err(|e| CertLoadError::Read {
-        path: path.to_path_buf(),
-        kind: e.kind(),
-    })
-}
-
 /// A server [`TlsConfig`] backed by a certificate file and a key
 /// file, replaced in place by [`reload`](Self::reload).
 ///
@@ -179,6 +64,8 @@ pub struct ReloadableTls {
     current: Arc<TlsConfig>,
     validity: (i64, i64),
     seen: Origin,
+    /// `notBefore` of a pair refused as not yet valid.
+    retry_at: Option<i64>,
 }
 
 impl ReloadableTls {
@@ -198,6 +85,7 @@ impl ReloadableTls {
             current: Arc::new(TlsConfig::client()),
             validity: (0, 0),
             seen: Origin::default(),
+            retry_at: None,
         };
         r.reload()?;
         Ok(r)
@@ -248,8 +136,15 @@ impl ReloadableTls {
                 break (cert, key, after);
             }
         };
+        // recorded before validation: check_changed does not retry
+        // a broken pair until its files change
         self.seen = at;
-        let (mut config, validity) = server_from_pem_at(&cert?, &key?, now_unix())?;
+        self.retry_at = None;
+        let loaded = server_from_pem_at(&cert?, &key?, now_unix());
+        if let Err(CertLoadError::NotYetValid(t)) = loaded {
+            self.retry_at = Some(t);
+        }
+        let (mut config, validity) = loaded?;
         if !self.alpn.is_empty() {
             let alpn: Vec<&[u8]> = self.alpn.iter().map(Vec::as_slice).collect();
             config.set_alpn(&alpn);
@@ -260,16 +155,49 @@ impl ReloadableTls {
     }
 
     /// Reload only if a link on either path now points elsewhere or
-    /// a file was replaced since the last load attempt. `Ok(true)`
-    /// means a new pair is current. A pair that failed to load is
-    /// not retried until the files change again.
+    /// a file was replaced since the last load attempt, or if the
+    /// last attempt found a pair not yet valid and its `notBefore`
+    /// has now passed. `Ok(true)` means a new pair is current.
+    ///
+    /// The files' identity is recorded before the pair is
+    /// validated, so any other failure (unreadable, malformed,
+    /// mismatched key, expired) is not retried here until the
+    /// files change again or [`reload`](Self::reload) is called.
     ///
     /// # Errors
     /// See [`CertLoadError`].
     pub fn check_changed(&mut self) -> Result<bool, CertLoadError> {
-        if origin([&self.cert_path, &self.key_path]) == self.seen {
+        let due = self.retry_at.is_some_and(|t| now_unix() >= t);
+        if !due && origin([&self.cert_path, &self.key_path]) == self.seen {
             return Ok(false);
         }
         self.reload().map(|()| true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_not_yet_valid_pair_is_retried_once_due() {
+        let params = rcgen::CertificateParams::new(vec!["relay.example".into()]).expect("params");
+        let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("kp");
+        let cert = params.self_signed(&kp).expect("cert");
+        let dir = std::env::temp_dir().join(format!("grpcx-retry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let (c, k) = (dir.join("c.pem"), dir.join("k.pem"));
+        std::fs::write(&c, cert.pem()).expect("cert");
+        std::fs::write(&k, kp.serialize_pem()).expect("key");
+        let mut tls = ReloadableTls::from_files(&c, &k).expect("load");
+        assert_eq!(tls.check_changed(), Ok(false));
+        // as left by a load that found the pair not yet valid
+        tls.retry_at = Some(now_unix() + 3600);
+        assert_eq!(tls.check_changed(), Ok(false));
+        tls.retry_at = Some(now_unix() - 1);
+        assert_eq!(tls.check_changed(), Ok(true));
+        assert_eq!(tls.retry_at, None);
+        assert_eq!(tls.check_changed(), Ok(false));
+        std::fs::remove_dir_all(&dir).expect("rm");
     }
 }

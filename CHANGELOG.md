@@ -565,7 +565,7 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
 - `TlsConfig::server_from_pem(cert_pem, key_pem)` — server config from
   PEM; the key must provably match the leaf certificate (an
   undeterminable match is refused) and the leaf must be inside its
-  validity window.
+  validity window. Available on every platform, like `CertLoadError`.
 - `ReloadableTls` (Unix) — a server config backed by a certificate
   file and a key file. `from_files(cert, key)`, `current()` (an
   `Arc<TlsConfig>`; connections keep the one they were created with),
@@ -574,7 +574,10 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   previous pair keeps serving and the reason is returned as
   `CertLoadError`), `check_changed()` (reloads only when the text of a
   link on either path or the identity of either file changed since the
-  last attempt), `set_alpn()`, `validity()`. No signal handler or file
+  last attempt, or when the last attempt found a pair not yet valid and
+  its `notBefore` has passed; any other failed pair is not retried until
+  its files change or `reload()` is called), `set_alpn()`,
+  `validity()`. No signal handler or file
   watcher is installed; the server decides when to call these.
 
 ---

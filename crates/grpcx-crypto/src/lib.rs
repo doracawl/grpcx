@@ -30,11 +30,13 @@ pub mod __fuzz_helpers;
 pub mod quic_handshake;
 
 pub mod pem;
+mod pem_config;
 #[cfg(unix)]
 mod reload;
 mod x509;
+pub use pem_config::CertLoadError;
 #[cfg(unix)]
-pub use reload::{CertLoadError, ReloadableTls};
+pub use reload::ReloadableTls;
 
 mod sealed {
     /// Private super-trait: prevents external `impl` of [`super::Hash`]

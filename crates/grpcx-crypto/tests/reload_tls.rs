@@ -158,6 +158,8 @@ fn reload_is_explicit_and_keeps_the_old_pair_on_failure() {
     let early = mint(Some((2090, 2091)));
     dir.rotate(4, &early.cert_pem, &early.key_pem);
     assert!(matches!(tls.reload(), Err(CertLoadError::NotYetValid(_))));
+    // retried by check_changed only once its notBefore has passed
+    assert_eq!(tls.check_changed(), Ok(false));
 
     dir.rotate(5, "not pem", &b.key_pem);
     assert!(matches!(tls.reload(), Err(CertLoadError::Pem(_))));
