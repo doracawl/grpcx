@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use rustls::pki_types::{
     CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
 };
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Why a certificate/key pair was not loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,11 +117,4 @@ pub(crate) fn server_from_pem_at(
         },
         window,
     ))
-}
-
-pub(crate) fn read(path: &Path) -> Result<Vec<u8>, CertLoadError> {
-    std::fs::read(path).map_err(|e| CertLoadError::Read {
-        path: path.to_path_buf(),
-        kind: e.kind(),
-    })
 }

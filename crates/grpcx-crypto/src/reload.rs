@@ -11,7 +11,7 @@
 //! a reload affects only connections accepted afterwards.
 
 use crate::TlsConfig;
-use crate::pem_config::{CertLoadError, now_unix, read, server_from_pem_at};
+use crate::pem_config::{CertLoadError, now_unix, server_from_pem_at};
 use crate::tls_impl::ConfigInner;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -173,6 +173,13 @@ impl ReloadableTls {
         }
         self.reload().map(|()| true)
     }
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, CertLoadError> {
+    std::fs::read(path).map_err(|e| CertLoadError::Read {
+        path: path.to_path_buf(),
+        kind: e.kind(),
+    })
 }
 
 #[cfg(test)]
