@@ -11,7 +11,7 @@
 //! end + write end), 1-byte writes, 1-byte reads.
 //!
 //! The public `WakePair` shape is identical on both
-//! platforms; the helpers [`wake_signal`] / [`wake_wait`]
+//! platforms; the helpers `wake_signal` / `wake_wait`
 //! hide the per-platform byte width (8 B on Linux,
 //! 1 B on Darwin / FreeBSD / NetBSD).
 //!

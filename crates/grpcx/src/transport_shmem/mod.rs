@@ -2,10 +2,9 @@
 //! rendezvous transport for grpcx internal RPC v2.
 //!
 //! The rendezvous control plane:
-//! - [`Region`] — POSIX shm region create / open / mmap.
-//! - [`WakeFd`] — `pipe(2)`-backed wake fd pair (cross-OS
-//!   `eventfd` substitute; Linux can upgrade to a true
-//!   `eventfd` in a perf push without changing this API).
+//! - [`region::Region`] — POSIX shm region create / open / mmap.
+//! - [`wake`] — wake fd pair: `eventfd(2)` on Linux,
+//!   `pipe(2)` on the other Unixes.
 //! - [`rendezvous`] — `accept_rendezvous` + `connect_rendezvous`
 //!   exchange a [`RegionDescriptor`] over an open UDS
 //!   stream, passing wake fds via `SCM_RIGHTS`.
