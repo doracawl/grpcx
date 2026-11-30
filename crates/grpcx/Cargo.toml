@@ -97,7 +97,7 @@ required-features = ["transport-tcp-mux"]
 
 [[example]]
 name = "web_test_server"
-required-features = ["transport-ws-mux", "transport-tcp-mux"]
+required-features = ["transport-ws-mux", "transport-tcp-mux", "transport-wt"]
 
 [dependencies]
 # Transport edges — optional, see [features]. The dep

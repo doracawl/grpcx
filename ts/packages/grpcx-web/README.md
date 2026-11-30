@@ -64,7 +64,11 @@ server on the host network: the Rust golden vectors
 (`test/vectors/mux.txt`, written by `crates/grpcx/tests/kat_web_vectors.rs`),
 the WebTransport stream mapping in Node, and headless Chromium over both
 WebSocket APIs (plus WebTransport when `WT_URL` and `WT_CERT_SHA256` name a
-server).
+server). `test/run-browser-suite.sh` does the whole run on a Linux machine
+with cargo and docker: it starts `web_test_server` with its WebTransport
+listener (`Server::listen_wt`, a short-lived certificate whose SHA-256 the
+server writes to a file) and runs the container, Playwright 1.65.1 unless
+`PLAYWRIGHT_VERSION` says otherwise.
 
 This package is not part of the npm workspace in `ts/`: it has no
 dependencies and builds with `tsc` alone.

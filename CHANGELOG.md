@@ -29,6 +29,13 @@ pipelines or the v2 wire pipelines transparently.
 - Example `wt_browser_server`: a short-lived self-signed ECDSA
   certificate for `serverCertificateHashes`, an echo session at
   `/echo` with server-opened streams, and periodic memory readings.
+- `web_test_server` also serves WebTransport (`listen_wt`) when given an
+  address and a file for the certificate hash;
+  `ts/packages/grpcx-web/test/run-browser-suite.sh` runs the browser
+  suite against it and `crates/grpcx/tests/browser/wt-soak.sh` runs the
+  WebTransport soak, both in the Playwright 1.65.1 image. Both servers
+  write the hash to a file by rename, so a harness never reads a stale
+  one.
 
 ### Changed (WebTransport)
 - `listen_h3` routes datagrams to connections by connection id instead

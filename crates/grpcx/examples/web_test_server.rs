@@ -1,9 +1,14 @@
 //! Test server for the browser client's suite (`ts/packages/grpcx-web`).
 //!
-//! `web_test_server <ws-mux addr> <tcp-mux addr>` serves `test.v1.Shapes`
-//! over grpcx/ws-mux (what the browser's WebSocket fallback speaks) and over
-//! grpcx/tcp-mux (the record shell the WebTransport mapping carries on each
-//! stream) until killed.
+//! `web_test_server <ws-mux addr> <tcp-mux addr> [<wt addr> <hash-file>]`
+//! serves `test.v1.Shapes` over grpcx/ws-mux (what the browser's WebSocket
+//! fallback speaks), over grpcx/tcp-mux (the record shell the WebTransport
+//! mapping carries on each stream) and, given the last two arguments, over
+//! WebTransport (`listen_wt`, path `/grpcx`) with a short-lived certificate
+//! whose SHA-256 goes to `hash-file`, until killed.
+
+#[path = "common/short_cert.rs"]
+mod short_cert;
 
 use grpcx::{Metadata, RpcError, Server, Service, Status, StatusCode};
 
@@ -97,14 +102,28 @@ impl Service for Shapes {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let [_, ws_addr, tcp_addr] = args.as_slice() else {
-        eprintln!("usage: web_test_server <ws-mux addr> <tcp-mux addr>");
-        std::process::exit(2);
+    let (ws_addr, tcp_addr, wt) = match args.as_slice() {
+        [_, ws, tcp] => (ws, tcp, None),
+        [_, ws, tcp, wt, hash_file] => (ws, tcp, Some((wt, hash_file))),
+        _ => {
+            eprintln!(
+                "usage: web_test_server <ws-mux addr> <tcp-mux addr> [<wt addr> <hash-file>]"
+            );
+            std::process::exit(2);
+        }
     };
     let mut server = Server::new();
     server.register(Box::new(Shapes));
+    let wt = wt.map(|(addr, hash_file)| {
+        let (tls, hex) = short_cert::h3_server_config();
+        short_cert::publish_hash(hash_file, &hex);
+        (addr, tls)
+    });
     std::thread::scope(|s| {
         s.spawn(|| server.listen_ws_mux(ws_addr).expect("ws-mux listener"));
         s.spawn(|| server.listen_tcp_mux(tcp_addr).expect("tcp-mux listener"));
+        if let Some((addr, tls)) = &wt {
+            s.spawn(|| server.listen_wt(addr, tls).expect("wt listener"));
+        }
     });
 }
