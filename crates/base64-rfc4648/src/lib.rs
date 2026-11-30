@@ -299,7 +299,7 @@ fn decode_full(
                 // scalar continuation's writes stay within
                 // `out_len + 2`; `set_len` happens inside
                 // on success.
-                match unsafe {
+                return unsafe {
                     decode_scalar_into(
                         &body[groups * 64..],
                         decode_table,
@@ -309,10 +309,7 @@ fn decode_full(
                         groups * 48,
                         out_len,
                     )
-                } {
-                    Ok(v) => return Ok(v),
-                    Err(e) => return Err(e),
-                }
+                };
             }
             // ok == false → invalid byte somewhere in the
             // vector body; fall through to the scalar path
@@ -374,8 +371,8 @@ unsafe fn decode_scalar_into(
         // Two-quad lane: 8 input chars → 8 table loads →
         // one big-endian u64 store carrying both 24-bit
         // groups (48 payload bits in bits 63..16).
-        let mut pairs = in_quads.chunks_exact(8);
-        for q in &mut pairs {
+        let (pairs, single) = in_quads.as_chunks::<8>();
+        for q in pairs {
             let w0 = d0[q[0] as usize] | d1[q[1] as usize] | d2[q[2] as usize] | d3[q[3] as usize];
             let w1 = d0[q[4] as usize] | d1[q[5] as usize] | d2[q[6] as usize] | d3[q[7] as usize];
             acc |= w0 | w1;
@@ -385,7 +382,7 @@ unsafe fn decode_scalar_into(
         }
 
         // Single-quad drain (0 or 1 iteration).
-        for q in pairs.remainder().chunks_exact(4) {
+        for q in single.as_chunks::<4>().0 {
             let w = d0[q[0] as usize] | d1[q[1] as usize] | d2[q[2] as usize] | d3[q[3] as usize];
             acc |= w;
             *dst = (w >> 16) as u8;
@@ -745,7 +742,7 @@ mod build_decode_table_runtime_check {
             } else {
                 // Scalar reference: 17 quads, no tail.
                 let mut expect = Vec::new();
-                for q in input.chunks_exact(4) {
+                for q in input.as_chunks::<4>().0 {
                     let w = (u32::from(DECODE_STANDARD[q[0] as usize]) << 18)
                         | (u32::from(DECODE_STANDARD[q[1] as usize]) << 12)
                         | (u32::from(DECODE_STANDARD[q[2] as usize]) << 6)

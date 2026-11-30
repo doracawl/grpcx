@@ -176,7 +176,9 @@ pub fn parse_settings(payload: &[u8]) -> Result<Vec<(u16, u32)>, H2Error> {
         return Err(H2Error::BadFrame);
     }
     Ok(payload
-        .chunks_exact(6)
+        .as_chunks::<6>()
+        .0
+        .iter()
         .map(|c| {
             (
                 u16::from_be_bytes([c[0], c[1]]),
