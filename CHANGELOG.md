@@ -19,6 +19,12 @@ transports carrying wire format v2, plus a `RpcChannel` trait that
 lets generated client stubs ride either the existing v1 mux-frame
 pipelines or the v2 wire pipelines transparently.
 
+### Changed
+
+- The `grpcx/h3` transport announces RFC 9000 transport parameters
+  (`TransportParams::default()`), so its QUIC connections run with
+  stream and connection flow control.
+
 ### Added
 
 - **`transport-uds`** feature — AF_UNIX same-host transport.
@@ -474,6 +480,99 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   payload as a second stream write (one copy instead of three);
   receive-side fast path streams DATA payloads straight into the
   body buffer.
+
+---
+
+## grpcx-quic — Unreleased (flow control)
+
+### Added
+- Stream and connection flow control (RFC 9000 §4). Credit comes from
+  RFC 9000 §18 transport parameters: `TransportParams` encodes and
+  decodes the flow-control subset (`initial_max_data`,
+  `initial_max_stream_data_*`, `initial_max_streams_*`), with
+  `TransportParams::with_windows(stream, connection)` and a default of
+  1 MiB per stream and 16 MiB per connection. The sender never exceeds
+  the peer's credit; the receiver re-grants credit (MAX_STREAM_DATA /
+  MAX_DATA, loss-recovered like the other control frames) only for
+  bytes the application has read, so a reader that stops stops its
+  peer within one window. A peer overrunning its credit fails the
+  connection with the new `Error::FlowControl`. An endpoint whose own
+  transport parameters are legacy opaque bytes keeps flow control off
+  and accepts opaque peer parameters, as before; an endpoint that
+  announces RFC parameters fails the handshake with
+  `Error::TransportParameter` when the peer's do not decode, including
+  any parameter id given twice.
+- Stream-count limits (RFC 9000 §4.6): `TransportParams` announces
+  `DEFAULT_MAX_STREAMS_BIDI` (128) and `DEFAULT_MAX_STREAMS_UNI` (16)
+  and re-grants them with MAX_STREAMS as peer streams are reclaimed. A
+  peer opening more is `Error::StreamLimit`; our streams past the
+  peer's limit hold their data until its MAX_STREAMS arrives.
+- Stream-state and final-size checks: frames on one of our stream ids
+  we never opened, or against a stream's direction, are
+  `Error::StreamState`; a RESET_STREAM or FIN that moves a final size,
+  or data past it, is `Error::FinalSize`; a RESET_STREAM final size
+  past the stream or connection window is `Error::FlowControl`.
+- `stream_send_capacity(sid)` — bytes a stream still accepts before its
+  send buffer (queued plus unacknowledged) reaches the cap set by
+  `set_stream_send_buffer` (default 256 KiB), zero while the stream is
+  held back; `stream_send_credit(sid)` — credit left from the peer.
+- `stream_blocked(sid)` — why one of our streams cannot send yet:
+  `StreamBlocked::PeerStreamLimit` (past the peer's MAX_STREAMS) or
+  `StreamBlocked::PeerWithholdsFinalSizes` (see below). While the
+  peer's limit blocks a stream we send STREAMS_BLOCKED, once per limit
+  value (RFC 9000 §19.14).
+
+### Fixed
+- A stream written faster than it is acknowledged no longer keeps its
+  acknowledged prefix: the send buffer drops it once it is half the
+  buffer, so a long-lived stream's memory stays flat.
+- Late or duplicate data for a peer stream that was already reaped is
+  dropped instead of re-creating (and re-announcing) the stream.
+- Bytes the peer sends after a stream's entry is gone (late data, a
+  late RESET_STREAM, a RESET_STREAM for a stream never seen) are
+  counted against the connection window and their credit returned at
+  once, so a connection that cancels many streams no longer stalls.
+- Out-of-order stream and CRYPTO segments are merged where they overlap
+  or touch, so parked bytes never exceed the window; a peer leaving
+  more holes than one per KiB of window (at least 64) is refused with
+  `Error::FlowControl`. Where copies of a byte overlap, the first one
+  received is kept.
+- CRYPTO data, which has no flow control, is buffered at most 64 KiB
+  past the contiguous prefix per encryption level and in at most 256
+  segments; a frame beyond that or past 2^62 - 1 fails the connection
+  with the new `Error::CryptoBufferExceeded` (RFC 9000 §7.5).
+- A cancelled stream of ours that is still held back (past the peer's
+  stream limit, or waiting for final sizes) sends no RESET_STREAM /
+  STOP_SENDING, which would open it on the wire; the frames wait until
+  the stream may open, and the entry stays until they have gone.
+- A bidirectional stream of ours closed before anything named it on
+  the wire is cancelled (RESET_STREAM and STOP_SENDING, error code 0)
+  instead of dropped, so the application sees a reset event for it: a
+  higher id of ours going out later opens it for
+  the peer (RFC 9000 §3.2), and without STOP_SENDING a peer need never
+  end its side, so its record would never clear. Once the frames have
+  gone it counts like any stream of ours closed without the peer's
+  final size (below).
+- A reclaimed stream whose final size has not arrived keeps a record
+  until it does, with no cap or eviction: a peer stream's count is
+  re-granted only then. While 128 of our bidirectional streams that we
+  closed or cancelled after they opened on the wire lack the peer's
+  final size, a new one waits until the peer finishes or resets one of
+  them; live streams do not count, so how many run at once is limited
+  only by the peer's MAX_STREAMS, and the records stay within 128 plus
+  the streams the application keeps open.
+- Data or a RESET_STREAM for a recently reset stream that moves its
+  final size is `Error::FinalSize`.
+
+### Known limitations
+- A stream held back waits as long as the peer keeps it so; there is
+  no time limit that closes the connection. Callers see the wait
+  through `stream_blocked` and a zero `stream_send_capacity`.
+
+### Changed
+- `Error` is `#[non_exhaustive]`: this release adds variants to it, and
+  matches outside the crate need a wildcard arm. The crates are not
+  published, so no downstream semver promise is affected.
 
 ---
 

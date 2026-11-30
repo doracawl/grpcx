@@ -72,6 +72,8 @@ mod transport_common;
 mod transport_h2;
 #[cfg(feature = "transport-h3")]
 mod transport_h3;
+#[cfg(feature = "transport-h3")]
+mod transport_h3_stream;
 #[cfg(feature = "transport-shmem")]
 pub mod transport_shmem;
 #[cfg(feature = "transport-tcp-mux")]
@@ -112,10 +114,9 @@ pub use transport_h2::H2ServerConn;
 #[cfg(feature = "transport-h2-tls")]
 pub use transport_h2::TlsTransport;
 #[cfg(feature = "transport-h3")]
-pub use transport_h3::{
-    BidiCall, ClientStreamingCall, ServerConn, ServerStreamingCall, StreamEvent, UdpTransport,
-    UnaryCall,
-};
+pub use transport_h3::{ServerConn, UdpTransport, UnaryCall};
+#[cfg(feature = "transport-h3")]
+pub use transport_h3_stream::{BidiCall, ClientStreamingCall, ServerStreamingCall, StreamEvent};
 #[cfg(feature = "transport-shmem")]
 pub use transport_shmem::ShmemConnection;
 #[cfg(feature = "transport-tcp-mux")]

@@ -371,7 +371,9 @@ pub fn call_unary(
     }
     #[cfg(feature = "transport-h3")]
     if channel.h3.is_some() {
-        return crate::transport_h3::call_unary_h3(channel, transport, method, metadata, request);
+        return crate::transport_h3_stream::call_unary_h3(
+            channel, transport, method, metadata, request,
+        );
     }
     #[cfg(feature = "transport-ws-mux")]
     if channel.wsmux.is_some() {
@@ -427,7 +429,7 @@ pub fn call_server_streaming(
     }
     #[cfg(feature = "transport-h3")]
     if channel.h3.is_some() {
-        return crate::transport_h3::call_server_streaming_h3(
+        return crate::transport_h3_stream::call_server_streaming_h3(
             channel, transport, method, metadata, request,
         );
     }
@@ -468,7 +470,7 @@ pub fn call_client_streaming(
     }
     #[cfg(feature = "transport-h3")]
     if channel.h3.is_some() {
-        return crate::transport_h3::call_client_streaming_h3(
+        return crate::transport_h3_stream::call_client_streaming_h3(
             channel, transport, method, metadata, requests,
         );
     }
@@ -505,7 +507,9 @@ pub fn call_bidi(
     }
     #[cfg(feature = "transport-h3")]
     if channel.h3.is_some() {
-        return crate::transport_h3::call_bidi_h3(channel, transport, method, metadata, requests);
+        return crate::transport_h3_stream::call_bidi_h3(
+            channel, transport, method, metadata, requests,
+        );
     }
     #[cfg(feature = "transport-ws-mux")]
     if channel.wsmux.is_some() {

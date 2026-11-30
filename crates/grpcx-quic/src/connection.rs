@@ -11,7 +11,6 @@
 //! - No coalesced packets (each pump emits one datagram per
 //!   encryption level that has data; the loopback bus is
 //!   reliable + ordered so it works in tests).
-//! - No stream-level flow control.
 //! - No connection migration.
 //! - No 0-RTT.
 //!
@@ -20,24 +19,57 @@
 //! PTO loss recovery, RFC 9002 RTT estimation, handshake-
 //! plane CRYPTO retransmit, persistent-congestion
 //! collapse, and congestion control (CUBIC default,
-//! NewReno fallback). Time
-//! is caller-injected (sans-IO) via [`Connection::pump_at`];
-//! untimed pumps never advance the clock, so no timer fires
-//! and pre-1.6 behavior is preserved exactly.
+//! NewReno fallback). Time is caller-injected (sans-IO) via
+//! [`Connection::pump_at`]; untimed pumps never advance the clock, so no
+//! timer fires and pre-1.6 behavior is preserved exactly.
 
 use crate::Error;
 use crate::frame::{Frame, decode_frame, encode_frame};
-use crate::initial::{Side, build_initial_packet_with_initial_dcid, parse_initial_packet};
-use crate::packet::{LongHeader, LongHeaderType, PacketHeader, decode_header, encode_header};
-use crate::varint::read_varint;
+use crate::initial::{Side, parse_initial_packet};
+use crate::packet::{LongHeader, LongHeaderType};
 use crate::{ConnectionId, StreamId};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use grpcx_crypto::TlsConfig;
 use grpcx_crypto::quic_handshake::{QuicEndpoint, QuicKeyChange, QuicKeys, QuicVersion};
 
-const TAG_LEN: usize = 16;
-const PN_LEN: u8 = 4;
+pub use crate::cc::CongestionAlgorithm;
+use flow::ConnFlow;
+pub use flow::DEFAULT_STREAM_SEND_BUFFER;
+pub use send_streams::StreamBlocked;
+use stream_ids::StreamIds;
+
+mod cancel;
+pub(crate) mod flow;
+#[cfg(test)]
+mod held_stream_tests;
+#[cfg(test)]
+mod hostile_tests;
+mod reclaim;
+mod send_credit;
+mod send_streams;
+pub(crate) mod stream_ids;
+#[cfg(test)]
+mod unfinal_tests;
+use crate::cc::{cubic_k_ms, cubic_window};
+use crate::stream_state::{StreamState, crypto_accept, merge_span};
+use crate::varint::MAX_VARINT;
+use crate::wire::*;
+
+pub(crate) const TAG_LEN: usize = 16;
+pub(crate) const PN_LEN: u8 = 4;
+/// Worst-case STREAM frame header (type + three 8-byte
+/// varints); frames are chunked to the budget minus this.
+const FRAME_OVERHEAD: usize = 30;
+/// Out-of-order CRYPTO segments held per level; a handshake
+/// flight is a few kilobytes.
+const MAX_CRYPTO_PARKED: usize = 256;
+/// How far past the contiguous CRYPTO prefix a frame may end,
+/// per level (RFC 9000 §7.5 asks for at least 4096). CRYPTO
+/// has no flow control, so this bounds the parked bytes; 64
+/// KiB still holds a whole server flight with a long
+/// certificate chain when its first packet is lost.
+const MAX_CRYPTO_BUFFER: u64 = 64 * 1024;
 
 /// One end of a QUIC connection — client or server. Drives the
 /// handshake to 1-RTT and multiplexes application streams.
@@ -81,10 +113,11 @@ pub struct Connection {
     /// last `take_reset_streams` drain (either side reset)
     /// — the upper layer drops its per-stream state.
     reset_events: Vec<u64>,
-    /// Recently fully-reset sids (bounded ring): late
-    /// in-flight data for them is dropped instead of
-    /// re-registering a fresh stream entry.
-    recently_reset: Vec<u64>,
+    /// Recently fully-reset sids with their final sizes
+    /// (bounded ring): late in-flight data for them is
+    /// dropped instead of re-registering a fresh stream
+    /// entry, and data past the final size is refused.
+    recently_reset: Vec<(u64, u64)>,
     /// 1-RTT plaintext budget per datagram. Datagram size ≈
     /// budget + ~30 B header/tag overhead; the caller picks
     /// it from path MTU (default 1350 — the QUIC-ecosystem
@@ -267,161 +300,10 @@ pub struct Connection {
 
     /// Handshake completion flag (1-RTT keys installed + TLS done).
     established: bool,
-}
 
-#[derive(Default)]
-struct StreamState {
-    /// Send buffer: bytes from stream offset `base_offset`
-    /// onward. Three cursors partition it —
-    /// `[..acked_cursor]` acknowledged (releasable),
-    /// `[acked_cursor..send_cursor]` on the wire awaiting
-    /// ACK (the retransmit source), `[send_cursor..]` not
-    /// yet sent. The buffer is freed wholesale once
-    /// everything in it is both sent and acked (no
-    /// front-drain memmove on the hot path — see the
-    /// `send_cursor` note).
-    pending_send: Vec<u8>,
-    /// Stream offset of `pending_send[0]`.
-    base_offset: u64,
-    /// Contiguously-acknowledged prefix (index).
-    acked_cursor: usize,
-    /// Acknowledged spans beyond the contiguous prefix
-    /// (stream-offset space, merged, ascending) — filled
-    /// by out-of-order ACKs, drained into `acked_cursor`
-    /// as the holes close.
-    acked_ranges: Vec<(u64, u64)>,
-    /// Read cursor into `pending_send` — the unsent bytes
-    /// are `pending_send[send_cursor..]`. Draining from the
-    /// FRONT of a Vec memmoves the whole tail every time;
-    /// on a 64 KiB send that was ~60 datagrams x ~60 KiB of
-    /// shifting (O(n^2), ~2 MB of pure memmove per call —
-    /// the single hottest line in the 64 KiB profile).
-    send_cursor: usize,
-    sent_offset: u64,
-    sent_fin: bool,
-    fin_sent_on_wire: bool,
-    /// The sent FIN has been acknowledged.
-    fin_acked: bool,
-    recv_buf: Vec<u8>,
-    /// Stream offset one past the last byte delivered into
-    /// `recv_buf` (the contiguous receive prefix).
-    recv_offset: u64,
-    /// Out-of-order received segments (start offset →
-    /// bytes), waiting for the prefix to catch up.
-    recv_oob: BTreeMap<u64, Vec<u8>>,
-    /// Final stream size (offset one past the last byte),
-    /// learned from a FIN-bearing frame.
-    fin_offset: Option<u64>,
-    recv_fin: bool,
-    /// Soft-close marker (v1.3): the owner is done with
-    /// the stream; the entry is reaped once the send queue
-    /// fully drains onto the wire AND every sent byte
-    /// (and the FIN) is acknowledged — reaping earlier
-    /// would discard the retransmit source.
-    closing: bool,
-    /// We reset our send side (RESET_STREAM queued/sent —
-    /// eager cancel, 1.9): no further STREAM frames go
-    /// out, retransmit spans are purged.
-    reset_sent: bool,
-    /// The peer reset their send side (RESET_STREAM
-    /// received): recv state dropped, late data ignored.
-    peer_reset: bool,
-}
-
-impl StreamState {
-    fn send_is_empty(&self) -> bool {
-        self.pending_send.len() == self.send_cursor
-    }
-    fn send_pending_len(&self) -> usize {
-        self.pending_send.len() - self.send_cursor
-    }
-    /// Everything ever queued is sent and acknowledged
-    /// (including the FIN if one was sent).
-    fn fully_acked(&self) -> bool {
-        self.send_is_empty()
-            && self.acked_cursor == self.pending_send.len()
-            && (!self.sent_fin || self.fin_acked)
-    }
-    /// Record `[start, end)` (stream offsets) as
-    /// acknowledged; advance the contiguous prefix and
-    /// release the buffer when everything is through.
-    fn ack_span(&mut self, start: u64, end: u64) {
-        if end <= start {
-            return;
-        }
-        merge_span(&mut self.acked_ranges, start, end);
-        // Drain ranges into the contiguous prefix.
-        let mut prefix = self.base_offset + self.acked_cursor as u64;
-        while let Some(&(s, e)) = self.acked_ranges.first() {
-            if s > prefix {
-                break;
-            }
-            prefix = prefix.max(e);
-            self.acked_ranges.remove(0);
-        }
-        self.acked_cursor = (prefix - self.base_offset) as usize;
-        // Fully sent + fully acked → release the buffer.
-        if self.send_is_empty() && self.acked_cursor == self.pending_send.len() {
-            self.base_offset += self.pending_send.len() as u64;
-            self.pending_send.clear();
-            self.send_cursor = 0;
-            self.acked_cursor = 0;
-        }
-    }
-}
-
-/// Per-level CRYPTO receive reassembly: append the newly
-/// contiguous bytes (after trimming what the prefix already
-/// covers) to `out`, advancing `recv_offset`; park
-/// out-of-order segments in `oob` until the prefix reaches
-/// them. The TLS machine then consumes `out` in order.
-fn crypto_accept(
-    recv_offset: &mut u64,
-    oob: &mut BTreeMap<u64, Vec<u8>>,
-    offset: u64,
-    data: &[u8],
-    out: &mut Vec<u8>,
-) {
-    let end = offset + data.len() as u64;
-    if end <= *recv_offset {
-        // Entirely a duplicate.
-        return;
-    }
-    if offset > *recv_offset {
-        // A hole before this segment — park it.
-        oob.insert(offset, data.to_vec());
-        return;
-    }
-    let skip = (*recv_offset - offset) as usize;
-    out.extend_from_slice(&data[skip..]);
-    *recv_offset = end;
-    // Pull any parked segments the prefix now reaches.
-    while let Some((&s, _)) = oob.first_key_value() {
-        if s > *recv_offset {
-            break;
-        }
-        let (s, seg) = oob.pop_first().expect("checked first");
-        let seg_end = s + seg.len() as u64;
-        if seg_end > *recv_offset {
-            let skip = (*recv_offset - s) as usize;
-            out.extend_from_slice(&seg[skip..]);
-            *recv_offset = seg_end;
-        }
-    }
-}
-
-/// Merge inclusive-exclusive span `[start, end)` into a
-/// sorted, disjoint range list.
-fn merge_span(ranges: &mut Vec<(u64, u64)>, start: u64, end: u64) {
-    let idx = ranges.partition_point(|&(_, e)| e < start);
-    let mut start = start;
-    let mut end = end;
-    while idx < ranges.len() && ranges[idx].0 <= end {
-        start = start.min(ranges[idx].0);
-        end = end.max(ranges[idx].1);
-        ranges.remove(idx);
-    }
-    ranges.insert(idx, (start, end));
+    /// Flow control (RFC 9000 §4) — see `flow`.
+    flow: ConnFlow,
+    stream_ids: StreamIds,
 }
 
 /// RFC 9002 §6.1.1 kPacketThreshold — a packet this many
@@ -461,87 +343,6 @@ const PERSISTENT_CONGESTION_PTOS: u64 = 3;
 /// the idle timeout means the link is dead.
 const DEFAULT_KEEPALIVE_US: u64 = 2_500_000;
 const DEFAULT_IDLE_TIMEOUT_US: u64 = 10_000_000;
-
-/// Congestion-control algorithm (RFC 9002 §7 base
-/// machinery; the growth/reduction law is selectable).
-/// CUBIC is the default per the v4 bootstrap charter
-/// ("CUBIC default, NewReno fallback").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CongestionAlgorithm {
-    /// RFC 9438: β = 0.7, cubic regrowth around the last
-    /// congestion point, fast convergence, TCP-friendly
-    /// region (which governs at loopback RTTs — K sits
-    /// seconds out, so the Reno estimator leads).
-    #[default]
-    Cubic,
-    /// RFC 9002 §7 sample algorithm: halve on loss, linear
-    /// recovery. The phase-2 behavior, kept as fallback.
-    NewReno,
-}
-
-/// Integer cube root: the largest `r` with `r³ ≤ n`
-/// (binary search, ~21 iterations, u128 cubes — no floats;
-/// `no_std`).
-fn icbrt(n: u64) -> u64 {
-    // ∛(u64::MAX) < 2 642 246.
-    let (mut lo, mut hi) = (0u64, 2_642_246u64);
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if (mid as u128).pow(3) <= n as u128 {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    lo
-}
-
-/// CUBIC window at `d_ms` milliseconds from the curve's
-/// inflection point K (signed: negative = concave approach
-/// below `w_max`, positive = convex probe above it), in
-/// bytes. `W(t) = w_max + C·(t−K)³` with C = 0.4 seg/s³ =
-/// 4·(d_ms)³/10¹⁰ segments.
-fn cubic_window(w_max_bytes: usize, d_ms: i64, budget: usize) -> usize {
-    let cube = (d_ms as i128).pow(3);
-    let delta = (4 * cube * budget as i128) / 10_000_000_000;
-    let w = w_max_bytes as i128 + delta;
-    if w < 0 { 0 } else { w as usize }
-}
-
-/// CUBIC K in ms: time to regain `w_max` after a β = 0.7
-/// reduction — `K = ∛(w_max_seg·(1−β)/C)` seconds =
-/// `∛(0.75·w_max_seg)·1000` ms = `∛(750 000 000·w_max_seg)`.
-fn cubic_k_ms(w_max_bytes: usize, budget: usize) -> u64 {
-    let w_max_seg = (w_max_bytes / budget.max(1)) as u64;
-    icbrt(750_000_000 * w_max_seg)
-}
-
-/// Build an ACK frame from received-PN ranges (ascending,
-/// half-open `[lo, hi)`), encoding RFC 9000 §19.3.1's
-/// descending (gap, range) pairs.
-fn ack_frame_from_ranges(ranges: &[(u64, u64)]) -> Frame {
-    let last = ranges.last().expect("caller checks non-empty");
-    let largest_acked = last.1 - 1;
-    let first_ack_range = last.1 - 1 - last.0;
-    let mut pairs: Vec<(u64, u64)> = Vec::with_capacity(ranges.len().saturating_sub(1));
-    let mut smallest = last.0;
-    for &(lo, hi) in ranges.iter().rev().skip(1) {
-        // gap = number of unacked PNs between this range's
-        // top (hi-1) and the previous range's bottom,
-        // minus 2 (RFC's encoding).
-        let gap = smallest - hi - 1;
-        let range = (hi - 1) - lo;
-        pairs.push((gap, range));
-        smallest = lo;
-    }
-    Frame::Ack {
-        largest_acked,
-        ack_delay: 0,
-        first_ack_range,
-        ranges: pairs,
-        ecn: None,
-    }
-}
 
 /// One sent ack-eliciting 1-RTT packet awaiting ACK.
 struct SentRecord {
@@ -584,11 +385,13 @@ impl Connection {
         let our_cid = cid_from_bytes(&hash_bytes(server_name.as_bytes(), 0xc1_e7_71))?;
         let initial_dcid = hash_bytes(server_name.as_bytes(), 0x5e_77_e7).to_vec();
         let peer_cid = cid_from_bytes(&initial_dcid)?;
+        let flow = ConnFlow::new(&transport_params);
         let endpoint =
             QuicEndpoint::new_client(tls, QuicVersion::V1, server_name, transport_params)
                 .map_err(|_| Error::BadCrypto)?;
         Ok(Self::new(
             endpoint,
+            flow,
             Side::Client,
             initial_dcid,
             our_cid,
@@ -600,10 +403,12 @@ impl Connection {
     pub fn new_server(tls: &TlsConfig, transport_params: Vec<u8>) -> Result<Self, Error> {
         // Server's CIDs land once the client's first Initial
         // arrives. Bootstrap with zero-length placeholders.
+        let flow = ConnFlow::new(&transport_params);
         let endpoint = QuicEndpoint::new_server(tls, QuicVersion::V1, transport_params)
             .map_err(|_| Error::BadCrypto)?;
         Ok(Self::new(
             endpoint,
+            flow,
             Side::Server,
             Vec::new(),
             empty_cid(),
@@ -613,6 +418,7 @@ impl Connection {
 
     fn new(
         endpoint: QuicEndpoint,
+        flow: ConnFlow,
         side: Side,
         initial_dcid: Vec<u8>,
         our_cid: ConnectionId,
@@ -695,6 +501,8 @@ impl Connection {
             outbound_datagrams: Vec::new(),
             inbound_datagrams: Vec::new(),
             established: false,
+            stream_ids: StreamIds::new(flow.local),
+            flow,
         }
     }
 
@@ -743,36 +551,8 @@ impl Connection {
         if let Some(dg) = incoming {
             self.dispatch_datagram(dg)?;
         }
-        // Drain pending CRYPTO bytes from TLS into a per-level
-        // queue.
-        loop {
-            let (hs_bytes, kc) = self.endpoint.write_hs();
-            let mut had_progress = !hs_bytes.is_empty();
-            if !hs_bytes.is_empty() {
-                // Route bytes to whichever level is currently
-                // active for outgoing CRYPTO: if Handshake keys
-                // are installed, use Handshake; else Initial.
-                if self.handshake_keys.is_some() {
-                    self.send_crypto_handshake(&hs_bytes)?;
-                } else {
-                    self.send_crypto_initial(&hs_bytes)?;
-                }
-            }
-            if let Some(change) = kc {
-                had_progress = true;
-                match change {
-                    QuicKeyChange::Handshake(k) => {
-                        self.handshake_keys = Some(k);
-                    }
-                    QuicKeyChange::OneRtt(k) => {
-                        self.one_rtt_keys = Some(k);
-                    }
-                }
-            }
-            if !had_progress {
-                break;
-            }
-        }
+        self.drain_tls()?;
+        self.resolve_peer_params()?;
         if !self.established && !self.endpoint.is_handshaking() && self.one_rtt_keys.is_some() {
             self.established = true;
             if self.side == Side::Server {
@@ -819,18 +599,31 @@ impl Connection {
                 out.push(dg);
             }
         }
-        // Reap soft-closed streams whose send queues have
-        // fully drained (guarded so the sweep only runs
-        // when a close is actually pending).
-        if self.reap_pending {
-            // A closing stream is reaped only once fully
-            // ACKNOWLEDGED (not merely on the wire) — the
-            // buffer is the retransmit source until then.
-            self.streams
-                .retain(|_, st| !(st.closing && st.fully_acked()));
-            self.reap_pending = self.streams.values().any(|st| st.closing);
-        }
+        self.reap_closed_streams();
         Ok(out)
+    }
+
+    /// Move pending CRYPTO bytes from TLS into the queue of
+    /// whichever level is active for outgoing CRYPTO
+    /// (Handshake once its keys are installed, else Initial),
+    /// and install new keys.
+    fn drain_tls(&mut self) -> Result<(), Error> {
+        loop {
+            let (hs_bytes, kc) = self.endpoint.write_hs();
+            if hs_bytes.is_empty() && kc.is_none() {
+                return Ok(());
+            }
+            if !hs_bytes.is_empty() && self.handshake_keys.is_some() {
+                self.send_crypto_handshake(&hs_bytes)?;
+            } else if !hs_bytes.is_empty() {
+                self.send_crypto_initial(&hs_bytes)?;
+            }
+            match kc {
+                Some(QuicKeyChange::Handshake(k)) => self.handshake_keys = Some(k),
+                Some(QuicKeyChange::OneRtt(k)) => self.one_rtt_keys = Some(k),
+                None => {}
+            }
+        }
     }
 
     /// Whether the connection has reached 1-RTT.
@@ -1148,10 +941,7 @@ impl Connection {
     /// Open a new locally-initiated bidirectional stream. Returns
     /// the assigned stream id.
     pub fn open_bi(&mut self) -> StreamId {
-        let sid = self.next_local_bi_stream_id;
-        self.next_local_bi_stream_id += 4;
-        self.streams.insert(sid, StreamState::default());
-        StreamId(sid)
+        self.open_local(false)
     }
 
     /// Open a new locally-initiated unidirectional stream. Returns
@@ -1160,10 +950,7 @@ impl Connection {
     /// L4 1.1.0 addition for L5 (`grpcx-h3`)'s control + QPACK
     /// uni-streams.
     pub fn open_uni(&mut self) -> StreamId {
-        let sid = self.next_local_uni_stream_id;
-        self.next_local_uni_stream_id += 4;
-        self.streams.insert(sid, StreamState::default());
-        StreamId(sid)
+        self.open_local(true)
     }
 
     /// Pop the next peer-initiated unidirectional stream id we've
@@ -1236,63 +1023,11 @@ impl Connection {
                 out.extend_from_slice(&st.recv_buf);
                 st.recv_buf.clear();
             }
-            (n, st.recv_fin)
+            let fin = st.recv_fin;
+            self.flow_on_read(stream.0, n);
+            (n, fin)
         } else {
             (0, false)
-        }
-    }
-
-    /// Drop all local state for a finished stream (v1.3).
-    /// The caller asserts both directions are done — any
-    /// late-arriving frames for the id re-register a fresh
-    /// (empty) stream entry. Without this, long-lived
-    /// connections accumulate one dead `StreamState` per
-    /// RPC and every per-stream sweep degrades linearly.
-    pub fn close_stream(&mut self, stream: StreamId) {
-        if let Some(st) = self.streams.get_mut(&stream.0) {
-            let drained = st.fully_acked();
-            if drained {
-                self.streams.remove(&stream.0);
-            } else {
-                // Queued data not yet on the wire (or not
-                // yet acknowledged) — mark and let the
-                // 1-RTT builder reap once fully acked.
-                st.closing = true;
-                self.reap_pending = true;
-            }
-        }
-    }
-
-    /// Eager cancel (1.9): reset BOTH directions of the
-    /// stream — RESET_STREAM for our send side (pending
-    /// data + retransmit spans purged, final size = bytes
-    /// already on the wire) and STOP_SENDING for the
-    /// peer's. Best-effort one-shot frames (see the
-    /// `pending_ctrl` note); the entry reaps once the
-    /// peer's answering RESET_STREAM lands. No-op for
-    /// unknown sids (call already complete).
-    pub fn cancel_stream(&mut self, stream: StreamId, error_code: u64) {
-        let Some(st) = self.streams.get_mut(&stream.0) else {
-            return;
-        };
-        st.reset_sent = true;
-        st.closing = true;
-        // Stop sending: park the cursor at the end; purge
-        // queued retransmits for this sid.
-        st.send_cursor = st.pending_send.len();
-        let final_size = st.sent_offset;
-        self.retransmit_queue.retain(|sp| sp.sid != stream.0);
-        self.pending_ctrl.push(Frame::ResetStream {
-            stream_id: stream,
-            application_error_code: error_code,
-            final_size,
-        });
-        self.pending_ctrl.push(Frame::StopSending {
-            stream_id: stream,
-            application_error_code: error_code,
-        });
-        if !self.reset_events.contains(&stream.0) {
-            self.reset_events.push(stream.0);
         }
     }
 
@@ -1301,67 +1036,6 @@ impl Connection {
     /// peer's) — the upper layer drops per-stream state.
     pub fn take_reset_streams(&mut self) -> Vec<u64> {
         core::mem::take(&mut self.reset_events)
-    }
-
-    fn note_recently_reset(&mut self, sid: u64) {
-        if self.recently_reset.len() >= 64 {
-            self.recently_reset.remove(0);
-        }
-        self.recently_reset.push(sid);
-    }
-
-    /// Receive side of RESET_STREAM: the peer abandoned
-    /// their send direction — drop recv state, ignore late
-    /// data, tell the upper layer.
-    fn on_peer_reset_stream(&mut self, sid: u64) {
-        if self.recently_reset.contains(&sid) {
-            return;
-        }
-        let Some(st) = self.streams.get_mut(&sid) else {
-            // Reset for a stream we never saw (or already
-            // reaped) — remember it so trailing data is
-            // dropped rather than re-registering.
-            self.note_recently_reset(sid);
-            return;
-        };
-        st.peer_reset = true;
-        st.recv_buf.clear();
-        st.recv_oob.clear();
-        st.recv_fin = false;
-        if !self.reset_events.contains(&sid) {
-            self.reset_events.push(sid);
-        }
-        // Both directions dead — reap now; late in-flight
-        // packets are filtered by `recently_reset`.
-        if st.reset_sent {
-            self.streams.remove(&sid);
-            self.note_recently_reset(sid);
-        }
-    }
-
-    /// Receive side of STOP_SENDING: the peer doesn't want
-    /// our data — abandon the send direction and answer
-    /// with RESET_STREAM (RFC 9000 §3.5).
-    fn on_stop_sending(&mut self, sid: u64, error_code: u64) {
-        let Some(st) = self.streams.get_mut(&sid) else {
-            return;
-        };
-        if st.reset_sent {
-            return; // already reset (e.g. our own cancel)
-        }
-        st.reset_sent = true;
-        st.closing = true;
-        st.send_cursor = st.pending_send.len();
-        let final_size = st.sent_offset;
-        self.retransmit_queue.retain(|sp| sp.sid != sid);
-        self.pending_ctrl.push(Frame::ResetStream {
-            stream_id: StreamId(sid),
-            application_error_code: error_code,
-            final_size,
-        });
-        if !self.reset_events.contains(&sid) {
-            self.reset_events.push(sid);
-        }
     }
 
     /// Peek at the named stream's receive buffer without
@@ -1552,21 +1226,15 @@ impl Connection {
     /// `allow_pure_ack` (the idle-pump batch tail). Every
     /// ack-eliciting packet is recorded for loss recovery.
     fn build_one_rtt_datagram(&mut self, allow_pure_ack: bool) -> Result<Option<Vec<u8>>, Error> {
-        let keys = self.one_rtt_keys.as_ref();
-        let Some(keys) = keys else {
+        if self.one_rtt_keys.is_none() {
             return Ok(None);
-        };
+        }
         // Frames encode straight into the packet buffer
         // after the header (v1.9 — see begin_short_packet);
         // `payload len` below = packet.len() - header_len.
         let (mut packet, header_len) =
             begin_short_packet(&self.peer_cid, self.one_rtt_plaintext_budget + 64);
         let mut sent_spans: Vec<RetransmitSpan> = Vec::new();
-
-        // STREAM frames, chunked to the budget. ~30 bytes
-        // covers the worst-case frame header (type + three
-        // 8-byte varints).
-        const FRAME_OVERHEAD: usize = 30;
 
         // Control frames owed to the peer ride first — both
         // are one/few bytes and ack-eliciting.
@@ -1579,20 +1247,7 @@ impl Connection {
             encode_frame(&Frame::Ping, &mut packet)?;
         }
 
-        // Cancel control frames (RESET_STREAM /
-        // STOP_SENDING — eager cancel, 1.9): tiny and
-        // ack-eliciting; recorded per packet and re-queued
-        // on loss (1.9.1).
-        let mut sent_ctrl: Vec<Frame> = Vec::new();
-        while let Some(f) = self.pending_ctrl.first() {
-            if (packet.len() - header_len) + FRAME_OVERHEAD >= self.one_rtt_plaintext_budget {
-                break;
-            }
-            let f = f.clone();
-            encode_frame(&f, &mut packet)?;
-            self.pending_ctrl.remove(0);
-            sent_ctrl.push(f);
-        }
+        let sent_ctrl = self.push_ctrl_frames(&mut packet, header_len)?;
 
         // Congestion gate (NewReno): NEW stream data and
         // DATAGRAM frames wait for window; retransmits,
@@ -1638,59 +1293,8 @@ impl Connection {
             }
         }
 
-        for (sid, st) in self.streams.iter_mut() {
-            if !cc_open {
-                break;
-            }
-            if (packet.len() - header_len) + FRAME_OVERHEAD >= self.one_rtt_plaintext_budget {
-                break;
-            }
-            if is_pseudo_stream(*sid) {
-                continue;
-            }
-            if st.reset_sent {
-                continue; // cancelled — no more STREAM frames
-            }
-            let fin_pending = st.sent_fin && !st.fin_sent_on_wire;
-            if st.send_is_empty() && !fin_pending {
-                continue;
-            }
-            let room = self.one_rtt_plaintext_budget - (packet.len() - header_len) - FRAME_OVERHEAD;
-            let take = st.send_pending_len().min(room);
-            // Cursor advance — no front-drain, no tail
-            // memmove (see the `send_cursor` field note).
-            // The queue slice encodes straight into the
-            // packet plaintext (v0.15: was a `to_vec`
-            // round-trip through an owned `Frame`). The
-            // sent bytes stay in `pending_send` until
-            // acknowledged (the retransmit source).
-            let offset = st.sent_offset;
-            let will_be_empty = take == st.send_pending_len();
-            // FIN rides only on the frame that carries the
-            // final byte (or an empty frame once the queue
-            // is drained).
-            let fin = st.sent_fin && will_be_empty;
-            if take == 0 && !fin {
-                continue;
-            }
-            crate::frame::encode_stream_frame_into(
-                &mut packet,
-                *sid,
-                offset,
-                &st.pending_send[st.send_cursor..st.send_cursor + take],
-                fin,
-            )?;
-            st.send_cursor += take;
-            st.sent_offset += take as u64;
-            if fin {
-                st.fin_sent_on_wire = true;
-            }
-            sent_spans.push(RetransmitSpan {
-                sid: *sid,
-                offset,
-                len: take,
-                fin,
-            });
+        if cc_open {
+            self.push_new_stream_frames(&mut packet, header_len, &mut sent_spans)?;
         }
 
         // DATAGRAM frames (RFC 9221) are indivisible — pack
@@ -1756,6 +1360,7 @@ impl Connection {
                 ctrl: sent_ctrl,
             });
         }
+        let keys = self.one_rtt_keys.as_ref().expect("checked on entry");
         seal_short_packet(&mut packet, header_len, pn, keys)?;
         Ok(Some(packet))
     }
@@ -1887,7 +1492,7 @@ impl Connection {
                     cursor = &cursor[cursor.len()..];
                     d
                 };
-                self.accept_stream_data(sid, offset, data, fin);
+                self.accept_stream_data(sid, offset, data, fin)?;
             } else {
                 let f = decode_frame(&mut cursor)?;
                 if !matches!(f, Frame::Ack { .. } | Frame::Padding) {
@@ -1912,53 +1517,49 @@ impl Connection {
     /// inevitable), park out-of-order segments until the
     /// contiguous prefix catches up. FIN is honored only
     /// once the prefix reaches the final size.
-    fn accept_stream_data(&mut self, sid: u64, offset: u64, data: &[u8], fin: bool) {
+    fn accept_stream_data(
+        &mut self,
+        sid: u64,
+        offset: u64,
+        data: &[u8],
+        fin: bool,
+    ) -> Result<(), Error> {
+        self.check_recv_side_frame(sid)?;
+        let end = offset + data.len() as u64;
         // Late in-flight data for a reset stream is
         // dropped, not re-registered (eager cancel, 1.9).
-        if self.recently_reset.contains(&sid) {
-            return;
+        if let Some(f) = self.recently_reset_final(sid) {
+            return self.late_for_reset(f, end, fin);
         }
         if let Some(st) = self.streams.get(&sid)
             && st.peer_reset
+            && let Some(f) = st.fin_offset
         {
-            return;
+            return self.late_for_reset(f, end, fin);
         }
-        let is_new = !self.streams.contains_key(&sid);
-        if is_new {
+        if !self.streams.contains_key(&sid) {
+            if !self.admit_stream(sid)? {
+                return self.account_late(sid, end, fin);
+            }
             self.note_peer_initiated(sid);
         }
+        self.flow_on_recv(sid, end, fin)?;
         let st = self.streams.entry(sid).or_default();
-        let end = offset + data.len() as u64;
-        if fin {
-            st.fin_offset = Some(end);
-        }
-        if end <= st.recv_offset {
-            // Entirely a duplicate.
-        } else if offset <= st.recv_offset {
-            // Extends the contiguous prefix (trim overlap).
-            let skip = (st.recv_offset - offset) as usize;
-            st.recv_buf.extend_from_slice(&data[skip..]);
-            st.recv_offset = end;
-            // Pull any parked segments the prefix now reaches.
-            while let Some((&s, _)) = st.recv_oob.first_key_value() {
-                if s > st.recv_offset {
-                    break;
-                }
-                let (s, seg) = st.recv_oob.pop_first().expect("checked first");
-                let seg_end = s + seg.len() as u64;
-                if seg_end > st.recv_offset {
-                    let skip = (st.recv_offset - s) as usize;
-                    st.recv_buf.extend_from_slice(&seg[skip..]);
-                    st.recv_offset = seg_end;
-                }
-            }
-        } else {
-            // A hole before this segment — park it.
-            st.recv_oob.insert(offset, data.to_vec());
-        }
+        // out-of-order segments are stored without overlap, so
+        // they never hold more than the stream window
+        let max_parked = st.fc.max_parked();
+        crypto_accept(
+            &mut st.recv_offset,
+            &mut st.recv_oob,
+            offset,
+            data,
+            &mut st.recv_buf,
+            max_parked,
+        )?;
         if st.fin_offset == Some(st.recv_offset) {
             st.recv_fin = true;
         }
+        Ok(())
     }
 
     fn dispatch_frames(
@@ -1986,8 +1587,20 @@ impl Connection {
                     ),
                     EncryptionLevel::OneRtt => return Err(Error::BadFrame),
                 };
+                let end = offset.saturating_add(data.len() as u64);
+                if end > MAX_VARINT || end > *recv_offset + MAX_CRYPTO_BUFFER {
+                    return Err(Error::CryptoBufferExceeded);
+                }
                 let mut in_order: Vec<u8> = Vec::new();
-                crypto_accept(recv_offset, oob, *offset, data, &mut in_order);
+                crypto_accept(
+                    recv_offset,
+                    oob,
+                    *offset,
+                    data,
+                    &mut in_order,
+                    MAX_CRYPTO_PARKED,
+                )
+                .map_err(|_| Error::CryptoBufferExceeded)?;
                 if !in_order.is_empty() {
                     self.endpoint
                         .read_hs(&in_order)
@@ -2006,7 +1619,7 @@ impl Connection {
                 data,
                 fin,
             } => {
-                self.accept_stream_data(stream_id.0, *offset, data, *fin);
+                self.accept_stream_data(stream_id.0, *offset, data, *fin)?;
             }
             Frame::Ack {
                 largest_acked,
@@ -2029,15 +1642,17 @@ impl Connection {
                 // `recv_datagram`.
                 self.inbound_datagrams.push(data.clone());
             }
-            Frame::ResetStream { stream_id, .. } => {
-                self.on_peer_reset_stream(stream_id.0);
-            }
+            Frame::ResetStream {
+                stream_id,
+                final_size,
+                ..
+            } => self.on_reset_frame(stream_id.0, *final_size)?,
             Frame::StopSending {
                 stream_id,
                 application_error_code,
-            } => {
-                self.on_stop_sending(stream_id.0, *application_error_code);
-            }
+            } => self.on_stop_sending(stream_id.0, *application_error_code)?,
+            Frame::MaxData(_) | Frame::MaxStreamData { .. } => self.flow_on_credit(f)?,
+            Frame::MaxStreams { bidi, max } => self.on_max_streams(*bidi, *max)?,
             _ => {}
         }
         Ok(())
@@ -2196,317 +1811,6 @@ enum EncryptionLevel {
     OneRtt,
 }
 
-fn empty_cid() -> ConnectionId {
-    ConnectionId {
-        bytes: [0u8; 20],
-        len: 0,
-    }
-}
-
-fn cid_from_bytes(bytes: &[u8]) -> Result<ConnectionId, Error> {
-    let len = bytes.len().min(8);
-    let mut out = ConnectionId {
-        bytes: [0u8; 20],
-        len: len as u8,
-    };
-    out.bytes[..len].copy_from_slice(&bytes[..len]);
-    Ok(out)
-}
-
-/// Deterministic 8-byte derivation from a seed string + 24-bit
-/// tag — used to bootstrap CIDs in the loopback test where we want
-/// repeatable bytes without a random source.
-fn hash_bytes(seed: &[u8], tag: u32) -> [u8; 8] {
-    // FNV-1a 64-bit — small, no deps, plenty for non-cryptographic
-    // ID generation.
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (tag as u64);
-    for &b in seed {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h.to_be_bytes()
-}
-
-// Pseudo stream IDs that we use internally to queue CRYPTO bytes
-// per level. Picked outside the RFC 9000 stream-id range
-// (u62) so they can't collide with real stream IDs.
-fn pseudo_stream_id_initial_crypto() -> u64 {
-    u64::MAX
-}
-fn pseudo_stream_id_handshake_crypto() -> u64 {
-    u64::MAX - 1
-}
-fn is_pseudo_stream(id: u64) -> bool {
-    id >= u64::MAX - 1
-}
-
-// ============================================================
-// Helper: build an Initial packet with a caller-chosen CRYPTO
-// offset. Wraps `initial::build_initial_packet` (which always
-// uses offset 0).
-// ============================================================
-
-#[allow(clippy::too_many_arguments)]
-fn build_initial_with_offset(
-    dcid: &ConnectionId,
-    scid: &ConnectionId,
-    token: &[u8],
-    packet_number: u32,
-    crypto_bytes: &[u8],
-    crypto_offset: u64,
-    side: Side,
-    initial_dcid_for_keys: &[u8],
-    padded_to: usize,
-) -> Result<Vec<u8>, Error> {
-    if crypto_offset == 0 {
-        return build_initial_packet_with_initial_dcid(
-            dcid,
-            scid,
-            token,
-            packet_number,
-            crypto_bytes,
-            side,
-            padded_to,
-            initial_dcid_for_keys,
-        );
-    }
-    // Multi-Initial-packet flows aren't exercised by v0.6 loopback.
-    Err(Error::BadFrame)
-}
-
-// ============================================================
-// Long-packet build using rustls's per-level keys (Handshake).
-// ============================================================
-
-fn build_long_packet(
-    type_: LongHeaderType,
-    dcid: &ConnectionId,
-    scid: &ConnectionId,
-    token: Option<&[u8]>,
-    packet_number: u32,
-    keys: &QuicKeys,
-    plaintext: &[u8],
-) -> Result<Vec<u8>, Error> {
-    let payload_len_value = (PN_LEN as u64) + (plaintext.len() as u64) + (TAG_LEN as u64);
-
-    let mut packet: Vec<u8> = Vec::new();
-    encode_header(
-        &PacketHeader::Long(LongHeader {
-            type_,
-            version: 0x0000_0001,
-            dcid: *dcid,
-            scid: *scid,
-            token: token.map(|t| t.to_vec()),
-            payload_len: payload_len_value,
-            packet_number,
-            pn_len: PN_LEN,
-        }),
-        &mut packet,
-    )?;
-    let header_len = packet.len();
-    let pn_offset = header_len - PN_LEN as usize;
-
-    packet.extend_from_slice(plaintext);
-    packet.extend_from_slice(&[0u8; TAG_LEN]);
-    let aad = packet[..header_len].to_vec();
-    let payload_slice = &mut packet[header_len..];
-    let _written = keys
-        .local_encrypt(packet_number as u64, &aad, payload_slice, plaintext.len())
-        .map_err(|_| Error::BadCrypto)?;
-
-    // Header protection: sample 16 bytes at pn_offset + 4.
-    apply_hp_with_keys(&mut packet, pn_offset, PN_LEN as usize, keys, true)?;
-    Ok(packet)
-}
-
-/// Start a Short-header packet: first byte + DCID + a
-/// 4-byte packet-number placeholder (patched by
-/// [`seal_short_packet`] once the number is allocated).
-/// Frames encode DIRECTLY into the returned buffer after
-/// `header_len` — v1.9: the separate `plaintext` staging
-/// vec cost one alloc + one full payload memmove per
-/// packet (~9 KiB at the loopback budget).
-fn begin_short_packet(dcid: &ConnectionId, capacity_hint: usize) -> (Vec<u8>, usize) {
-    // First byte for Short header: 0|1|spin(0)|0|0|key_phase(0)|pn_len-1
-    let first_byte = 0b0100_0000 | (PN_LEN - 1);
-    let mut packet: Vec<u8> =
-        Vec::with_capacity(1 + dcid.len as usize + PN_LEN as usize + capacity_hint + TAG_LEN);
-    packet.push(first_byte);
-    packet.extend_from_slice(&dcid.bytes[..dcid.len as usize]);
-    packet.extend_from_slice(&[0u8; PN_LEN as usize]);
-    let header_len = packet.len();
-    (packet, header_len)
-}
-
-/// Patch the packet number, AEAD-seal the payload in place
-/// (header = AAD, borrowed via `split_at_mut` — no owned
-/// AAD copy), and apply header protection.
-fn seal_short_packet(
-    packet: &mut Vec<u8>,
-    header_len: usize,
-    packet_number: u32,
-    keys: &QuicKeys,
-) -> Result<(), Error> {
-    let pn_offset = header_len - PN_LEN as usize;
-    packet[pn_offset..header_len].copy_from_slice(&packet_number.to_be_bytes());
-    let plaintext_len = packet.len() - header_len;
-    packet.extend_from_slice(&[0u8; TAG_LEN]);
-
-    let (aad, payload_slice) = packet.split_at_mut(header_len);
-    keys.local_encrypt(packet_number as u64, aad, payload_slice, plaintext_len)
-        .map_err(|_| Error::BadCrypto)?;
-
-    apply_hp_with_keys(packet, pn_offset, PN_LEN as usize, keys, false)?;
-    Ok(())
-}
-
-fn apply_hp_with_keys(
-    packet: &mut [u8],
-    pn_offset: usize,
-    pn_len: usize,
-    keys: &QuicKeys,
-    _is_long: bool,
-) -> Result<(), Error> {
-    let sample_start = pn_offset + 4;
-    let sample_end = sample_start + keys.sample_len();
-    if packet.len() < sample_end {
-        return Err(Error::BadCrypto);
-    }
-    // Split the packet into the `first` byte, the PN bytes, and the
-    // sample slice — without aliasing.
-    let (head, tail) = packet.split_at_mut(pn_offset);
-    let (pn_slot, rest) = tail.split_at_mut(pn_len);
-    let sample = &rest[4 - pn_len..4 - pn_len + keys.sample_len()];
-    let sample_owned = sample.to_vec();
-    keys.local_protect_header(&sample_owned, &mut head[0], pn_slot)
-        .map_err(|_| Error::BadCrypto)
-}
-
-fn remove_hp_with_keys(packet: &mut [u8], pn_offset: usize, keys: &QuicKeys) -> Result<u8, Error> {
-    let sample_start = pn_offset + 4;
-    let sample_end = sample_start + keys.sample_len();
-    if packet.len() < sample_end {
-        return Err(Error::BadCrypto);
-    }
-    let sample: Vec<u8> = packet[sample_start..sample_end].to_vec();
-    // We can't know `pn_len` until after the first byte is
-    // unmasked. rustls's HP API wants the PN-bytes slice up front
-    // and XORs every byte in it. The standard QUIC trick: pass
-    // the full 4-byte slot, then restore the bytes past the true
-    // `pn_len` (they were XOR-corrupted but they're really part
-    // of the protected payload, not the PN).
-    let mut pn_slot_orig = [0u8; 4];
-    pn_slot_orig.copy_from_slice(&packet[pn_offset..pn_offset + 4]);
-    {
-        let (head, tail) = packet.split_at_mut(pn_offset);
-        let pn_slot = &mut tail[..4];
-        keys.remote_unprotect_header(&sample, &mut head[0], pn_slot)
-            .map_err(|_| Error::BadCrypto)?;
-    }
-    let pn_len = (packet[0] & 0x03) + 1;
-    // Restore over-XOR'd bytes past the true PN length.
-    let start = pn_offset + pn_len as usize;
-    let end = pn_offset + 4;
-    packet[start..end].copy_from_slice(&pn_slot_orig[pn_len as usize..4]);
-    Ok(pn_len)
-}
-
-fn parse_long_packet(
-    packet: &mut [u8],
-    keys: &QuicKeys,
-) -> Result<(LongHeader, Vec<Frame>), Error> {
-    let pn_offset = locate_long_pn_offset(packet)?;
-    let pn_len = remove_hp_with_keys(packet, pn_offset, keys)? as usize;
-    let (header, header_len) = decode_header(packet, 0)?;
-    debug_assert_eq!(header_len, pn_offset + pn_len);
-    let long = match header {
-        PacketHeader::Long(h) => h,
-        _ => return Err(Error::BadPacket),
-    };
-    let payload_total = long.payload_len as usize - pn_len;
-    let aad = packet[..header_len].to_vec();
-    let payload_slice = &mut packet[header_len..header_len + payload_total];
-    let plaintext_len = keys
-        .remote_decrypt(long.packet_number as u64, &aad, payload_slice)
-        .map_err(|_| Error::BadCrypto)?;
-    let mut cursor: &[u8] = &payload_slice[..plaintext_len];
-    let mut frames = Vec::new();
-    while !cursor.is_empty() {
-        frames.push(decode_frame(&mut cursor)?);
-    }
-    Ok((long, frames))
-}
-
-/// Remove header protection + decrypt a short-header
-/// packet in place. Returns `(header_len, plaintext_len,
-/// packet_number)` — the decrypted frame bytes live at
-/// `packet[header_len..header_len + plaintext_len]`.
-fn decrypt_short_packet(
-    packet: &mut [u8],
-    our_cid: &ConnectionId,
-    keys: &QuicKeys,
-) -> Result<(usize, usize, u64), Error> {
-    let dcid_len = our_cid.len as usize;
-    let pn_offset = 1 + dcid_len;
-    let pn_len = remove_hp_with_keys(packet, pn_offset, keys)? as usize;
-    let pn_bytes_slice = &packet[pn_offset..pn_offset + pn_len];
-    let mut pn_pad = [0u8; 4];
-    pn_pad[4 - pn_len..].copy_from_slice(pn_bytes_slice);
-    let pn = u32::from_be_bytes(pn_pad);
-    let header_len = pn_offset + pn_len;
-    let aad = packet[..header_len].to_vec();
-    let payload_slice = &mut packet[header_len..];
-    let plaintext_len = keys
-        .remote_decrypt(pn as u64, &aad, payload_slice)
-        .map_err(|_| Error::BadCrypto)?;
-    Ok((header_len, plaintext_len, pn as u64))
-}
-
-fn locate_long_pn_offset(packet: &[u8]) -> Result<usize, Error> {
-    if packet.is_empty() {
-        return Err(Error::BadPacket);
-    }
-    // Long header: first(1) + version(4) + dcid_len(1) + dcid +
-    // scid_len(1) + scid + [if Initial: token_len varint + token] +
-    // payload_len varint
-    let mut idx = 1 + 4;
-    if packet.len() <= idx {
-        return Err(Error::BadPacket);
-    }
-    let dcid_len = packet[idx] as usize;
-    idx += 1 + dcid_len;
-    if packet.len() <= idx {
-        return Err(Error::BadPacket);
-    }
-    let scid_len = packet[idx] as usize;
-    idx += 1 + scid_len;
-    if packet.len() <= idx {
-        return Err(Error::BadPacket);
-    }
-    // The Long header type bits (4-5 of first byte) tell us if it's Initial.
-    let type_bits = (packet[0] >> 4) & 0x03;
-    let is_initial = type_bits == 0b00;
-    let mut cursor: &[u8] = &packet[idx..];
-    if is_initial {
-        let token_len = read_varint(&mut cursor)? as usize;
-        if cursor.len() < token_len {
-            return Err(Error::BadPacket);
-        }
-        cursor = &cursor[token_len..];
-    }
-    let _payload_len = read_varint(&mut cursor)?;
-    Ok(packet.len() - cursor.len())
-}
-
-/// Peek the unprotected long-header fields (version, DCIDs, etc.)
-/// without touching the HP-protected first-byte / PN bits.
-fn peek_long_header(packet: &[u8]) -> Result<(LongHeader, usize), Error> {
-    decode_header(packet, 0).and_then(|(h, len)| match h {
-        PacketHeader::Long(l) => Ok((l, len)),
-        _ => Err(Error::BadPacket),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2592,6 +1896,7 @@ mod reliability_tests {
     //! covered end-to-end by `integ_loss_recovery`).
 
     use super::*;
+    use crate::cc::icbrt;
     use alloc::vec;
 
     #[test]
@@ -2698,22 +2003,22 @@ mod reliability_tests {
         let mut oob: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
         let mut out = Vec::new();
         // In-order delivery.
-        crypto_accept(&mut off, &mut oob, 0, b"abc", &mut out);
+        crypto_accept(&mut off, &mut oob, 0, b"abc", &mut out, 64).unwrap();
         assert_eq!(out, b"abc");
         assert_eq!(off, 3);
         // Full duplicate is a no-op.
         out.clear();
-        crypto_accept(&mut off, &mut oob, 0, b"abc", &mut out);
+        crypto_accept(&mut off, &mut oob, 0, b"abc", &mut out, 64).unwrap();
         assert!(out.is_empty());
         assert_eq!(off, 3);
         // Out-of-order segment parks…
-        crypto_accept(&mut off, &mut oob, 6, b"ghi", &mut out);
+        crypto_accept(&mut off, &mut oob, 6, b"ghi", &mut out, 64).unwrap();
         assert!(out.is_empty());
         assert_eq!(oob.len(), 1);
         // …and an overlapping retransmit (full flight from
         // 0) trims the known prefix and pulls the parked
         // segment through.
-        crypto_accept(&mut off, &mut oob, 0, b"abcdefghi", &mut out);
+        crypto_accept(&mut off, &mut oob, 0, b"abcdefghi", &mut out, 64).unwrap();
         assert_eq!(out, b"defghi");
         assert_eq!(off, 9);
         assert!(oob.is_empty());

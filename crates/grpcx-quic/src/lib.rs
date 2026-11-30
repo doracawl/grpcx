@@ -44,16 +44,22 @@ extern crate std;
 #[doc(hidden)]
 pub mod __fuzz_helpers;
 
+mod cc;
 mod connection;
 mod frame;
 mod initial;
 mod packet;
 mod protection;
 mod sizes;
+mod stream_state;
+mod transport_params;
 mod varint;
+mod wire;
 
 pub use connection::CongestionAlgorithm;
 pub use connection::Connection as QuicConnection;
+pub use connection::DEFAULT_STREAM_SEND_BUFFER;
+pub use connection::StreamBlocked;
 pub use frame::{EcnCounts, Frame, decode_frame, encode_frame, frame_varint_len};
 pub use initial::{
     Side, build_initial_packet, build_initial_packet_with_initial_dcid, parse_initial_packet,
@@ -65,6 +71,10 @@ pub use packet::{
 pub use protection::{
     AeadSuite, apply_header_protection, protect_payload, remove_header_protection,
     unprotect_payload,
+};
+pub use transport_params::{
+    DEFAULT_CONNECTION_WINDOW, DEFAULT_MAX_STREAMS_BIDI, DEFAULT_MAX_STREAMS_UNI,
+    DEFAULT_STREAM_WINDOW, TransportParams,
 };
 
 // ============================================================
@@ -92,6 +102,7 @@ pub struct StreamId(pub u64);
 
 /// Failure mode reported by any L4 op.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// Malformed packet (header / length / version mismatch).
     BadPacket,
@@ -111,4 +122,24 @@ pub enum Error {
     BadConfig,
     /// Implementation-specific failure.
     Internal,
+    /// The peer sent more stream data than the credit we
+    /// granted (RFC 9000 §4.1 FLOW_CONTROL_ERROR).
+    FlowControl,
+    /// The peer changed a stream's final size or sent data
+    /// past it (RFC 9000 §4.5 FINAL_SIZE_ERROR).
+    FinalSize,
+    /// The peer opened more streams than we allowed
+    /// (RFC 9000 §4.6 STREAM_LIMIT_ERROR).
+    StreamLimit,
+    /// A frame for a stream in a state that forbids it, such
+    /// as one of our stream ids we never opened (RFC 9000
+    /// §19.8 STREAM_STATE_ERROR).
+    StreamState,
+    /// The peer's transport parameters are malformed (RFC
+    /// 9000 §7.4 TRANSPORT_PARAMETER_ERROR).
+    TransportParameter,
+    /// The peer sent CRYPTO data further ahead of the
+    /// contiguous prefix than we buffer, or past 2^62 - 1
+    /// (RFC 9000 §7.5 CRYPTO_BUFFER_EXCEEDED).
+    CryptoBufferExceeded,
 }
