@@ -19,6 +19,22 @@ transports carrying wire format v2, plus a `RpcChannel` trait that
 lets generated client stubs ride either the existing v1 mux-frame
 pipelines or the v2 wire pipelines transparently.
 
+### Added (WebTransport)
+- `transport-wt` feature (default): `serve_wt_until(addr, tls, path,
+  stop, new_handler)` runs a `WtHandler` per WebTransport session
+  (`WtSessionIo`: accept/open bidi streams, read, write, close,
+  resets); `Server::listen_wt[_until]` serves registered services at
+  `WT_RPC_PATH` (`/grpcx`), one call per client bidi stream carrying
+  `grpcx/tcp-mux` records. Checked with headless Chrome 159.
+- Example `wt_browser_server`: a short-lived self-signed ECDSA
+  certificate for `serverCertificateHashes`, an echo session at
+  `/echo` with server-opened streams, and periodic memory readings.
+
+### Changed (WebTransport)
+- `listen_h3` routes datagrams to connections by connection id instead
+  of by peer address, and starts a connection only on a client Initial
+  of at least 1200 bytes (at most 4096 connections).
+
 ### Changed
 
 - The `grpcx/h3` transport announces RFC 9000 transport parameters
@@ -419,22 +435,6 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
 
 ---
 
-## grpcx-h3 1.8.0 — 2026-06-12
-
-### Added
-- `cancel_request(rs)` — emits QUIC RESET_STREAM + STOP_SENDING with
-  `H3_REQUEST_CANCELLED` (0x10c) and drops local request state; the
-  pump now drains L4 reset events.
-- `set_link_liveness_us(keepalive_us, idle_timeout_us)` — passthrough
-  to `grpcx-quic`'s link-liveness atom.
-- `pump_at(incoming, now_us)` — threads the caller's monotonic clock
-  through to `grpcx-quic`'s sans-IO time surface.
-- `Connection::set_datagram_budget` — passthrough to the configurable
-  QUIC 1-RTT plaintext budget.
-- Trailing HEADERS support — the second HEADERS frame on a request
-  stream is now stored as the trailing section (RFC 9114 §4.1
-  `HEADERS DATA* HEADERS`); `Connection::read_trailers` /
-  `received_trailers_ready` mirror `read_headers`. Sending trailers
 ## grpcx-h3 — Unreleased (browser WebTransport)
 
 ### Added
@@ -463,6 +463,22 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
 
 ---
 
+## grpcx-h3 1.8.0 — 2026-06-12
+
+### Added
+- `cancel_request(rs)` — emits QUIC RESET_STREAM + STOP_SENDING with
+  `H3_REQUEST_CANCELLED` (0x10c) and drops local request state; the
+  pump now drains L4 reset events.
+- `set_link_liveness_us(keepalive_us, idle_timeout_us)` — passthrough
+  to `grpcx-quic`'s link-liveness atom.
+- `pump_at(incoming, now_us)` — threads the caller's monotonic clock
+  through to `grpcx-quic`'s sans-IO time surface.
+- `Connection::set_datagram_budget` — passthrough to the configurable
+  QUIC 1-RTT plaintext budget.
+- Trailing HEADERS support — the second HEADERS frame on a request
+  stream is now stored as the trailing section (RFC 9114 §4.1
+  `HEADERS DATA* HEADERS`); `Connection::read_trailers` /
+  `received_trailers_ready` mirror `read_headers`. Sending trailers
   is a second `write_headers` before `finish`.
 - `Connection::close_request` — releases the H/3 `RequestState` and
   the underlying QUIC stream entry when the caller is done.
@@ -592,6 +608,39 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
 - Data or a RESET_STREAM for a recently reset stream that moves its
   final size is `Error::FinalSize`.
 
+### Added (browser interop)
+- Connection ids are random (`random_cid`, `LOCAL_CID_LEN` = 8) on
+  both sides; a client's ids no longer derive from the server name.
+  `QuicConnection::new_server_with_cid` takes the id a router picked,
+  and `local_cid()` reports it.
+- RFC 9000 §7.3 id parameters: a client announces
+  `initial_source_connection_id`; a server starts TLS when the first
+  Initial arrives and announces `original_destination_connection_id`
+  and `initial_source_connection_id`; both sides announce
+  `max_datagram_frame_size` (65535). Each side checks the peer's ids
+  and fails with `Error::TransportParameter` on a mismatch. Opaque
+  (non-parameter) bytes on either side skip all of this, as before.
+- Initial and Handshake packets are acknowledged, and CRYPTO data is
+  cut into packets of at most 1100 bytes in both levels, so a
+  certificate chain or a ClientHello larger than one packet works.
+
+### Fixed (browser interop)
+- A datagram with several coalesced packets is read packet by packet
+  (RFC 9000 §12.2), and keys one packet unlocks open the next.
+- Truncated packet numbers (1 to 4 bytes) are expanded against the
+  largest received at each level (RFC 9000 §A.3); only 4-byte numbers
+  worked before.
+- A ClientHello spread over several Initial packets, with its CRYPTO
+  frames out of order, is reassembled (a real Chrome first flight is
+  a test fixture).
+- Packets that fail to decrypt, or whose length field overruns the
+  datagram, are dropped instead of failing the connection (RFC 9001
+  §5.5); a CONNECTION_CLOSE from the peer ends the connection with
+  `Error::ConnectionClosed`.
+- TLS output after the 1-RTT keys (session tickets) goes out in 1-RTT
+  CRYPTO frames, and a client feeds received 1-RTT CRYPTO to TLS;
+  tickets were sent at the Handshake level.
+
 ### Known limitations
 - A stream held back waits as long as the peer keeps it so; there is
   no time limit that closes the connection. Callers see the wait
@@ -636,39 +685,6 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   truly idle pumps. `pump_with(incoming, allow_pure_ack)` exposes the
   control.
 - `Connection::set_datagram_budget(plaintext_budget)` — configurable
-### Added (browser interop)
-- Connection ids are random (`random_cid`, `LOCAL_CID_LEN` = 8) on
-  both sides; a client's ids no longer derive from the server name.
-  `QuicConnection::new_server_with_cid` takes the id a router picked,
-  and `local_cid()` reports it.
-- RFC 9000 §7.3 id parameters: a client announces
-  `initial_source_connection_id`; a server starts TLS when the first
-  Initial arrives and announces `original_destination_connection_id`
-  and `initial_source_connection_id`; both sides announce
-  `max_datagram_frame_size` (65535). Each side checks the peer's ids
-  and fails with `Error::TransportParameter` on a mismatch. Opaque
-  (non-parameter) bytes on either side skip all of this, as before.
-- Initial and Handshake packets are acknowledged, and CRYPTO data is
-  cut into packets of at most 1100 bytes in both levels, so a
-  certificate chain or a ClientHello larger than one packet works.
-
-### Fixed (browser interop)
-- A datagram with several coalesced packets is read packet by packet
-  (RFC 9000 §12.2), and keys one packet unlocks open the next.
-- Truncated packet numbers (1 to 4 bytes) are expanded against the
-  largest received at each level (RFC 9000 §A.3); only 4-byte numbers
-  worked before.
-- A ClientHello spread over several Initial packets, with its CRYPTO
-  frames out of order, is reassembled (a real Chrome first flight is
-  a test fixture).
-- Packets that fail to decrypt, or whose length field overruns the
-  datagram, are dropped instead of failing the connection (RFC 9001
-  §5.5); a CONNECTION_CLOSE from the peer ends the connection with
-  `Error::ConnectionClosed`.
-- TLS output after the 1-RTT keys (session tickets) goes out in 1-RTT
-  CRYPTO frames, and a client feeds received 1-RTT CRYPTO to TLS;
-  tickets were sent at the Handshake level.
-
   1-RTT plaintext budget (default raised from 1100 to 1350).
 - `Connection::close_stream` — soft-close; the entry is reaped once
   its send queue fully drains onto the wire.
@@ -718,6 +734,8 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
 ## grpcx-crypto — Unreleased (certificate reload)
 
 ### Added
+- `fill_random(out)` — bytes from the operating system's CSPRNG.
+- `TlsConfig` is `Clone` (a server config shares its `ServerConfig`).
 - `pem` module — RFC 7468 PEM reading: `certificates()` (every
   `CERTIFICATE` block, leaf first) and `private_key()` (PKCS#8, SEC1
   or PKCS#1). Base64 comes from the in-workspace `base64-rfc4648`
@@ -762,8 +780,6 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   `quic::key_iv_hp` — RFC 9001 §5 QUIC v1 key derivation hooks plus
   `Hkdf::<H>::from_prk` for TLS 1.3 / QUIC traffic-secret expansion.
 - TLS 1.3 connection wrapper — `TlsConfig::{client, server, set_alpn,
-- `fill_random(out)` — bytes from the operating system's CSPRNG.
-- `TlsConfig` is `Clone` (a server config shares its `ServerConfig`).
   add_root_cert}`, `ClientHandshake` / `ServerHandshake` /
   `TlsConnection` with `encrypt_app_data` / `decrypt_app_data` /
   `key_update` / `alpn_protocol`. Backed by `rustls 0.23` (interim
@@ -926,22 +942,6 @@ negotiation.
 
 ---
 
-## grpcx-wt 1.0.0 — 2026-06-09
-
-WebTransport (RFC 9220) session layer over HTTP/3.
-
-### Added
-- `Session` — WebTransport session over an H/3 connection: `open` /
-  `accept` / `is_ready` / `open_bi` / `open_uni` / `accept_bi` /
-  `accept_uni` / `send_datagram` / `recv_datagram` / `close` /
-  `session_id`.
-- `SessionMux` — multi-session dispatch over one H/3 connection
-  (`new` / `insert` / `get` / `get_mut` / `remove` / `iter` /
-  `poll`). Streams whose session id doesn't match are silently
-  dropped.
-- Capsule framer — `encode_close_capsule(code, reason, out)`,
-  `decode_capsule`, `Capsule { Close, Unknown }`,
-  `CAPSULE_TYPE_CLOSE_WEBTRANSPORT_SESSION = 0x2843`; rejects
 ## grpcx-wt — Unreleased (browser WebTransport)
 
 ### Changed
@@ -964,6 +964,22 @@ WebTransport (RFC 9220) session layer over HTTP/3.
 
 ---
 
+## grpcx-wt 1.0.0 — 2026-06-09
+
+WebTransport (RFC 9220) session layer over HTTP/3.
+
+### Added
+- `Session` — WebTransport session over an H/3 connection: `open` /
+  `accept` / `is_ready` / `open_bi` / `open_uni` / `accept_bi` /
+  `accept_uni` / `send_datagram` / `recv_datagram` / `close` /
+  `session_id`.
+- `SessionMux` — multi-session dispatch over one H/3 connection
+  (`new` / `insert` / `get` / `get_mut` / `remove` / `iter` /
+  `poll`). Streams whose session id doesn't match are silently
+  dropped.
+- Capsule framer — `encode_close_capsule(code, reason, out)`,
+  `decode_capsule`, `Capsule { Close, Unknown }`,
+  `CAPSULE_TYPE_CLOSE_WEBTRANSPORT_SESSION = 0x2843`; rejects
   reasons > 1024 bytes (RFC 9220 §5.3).
 - `Session::send_datagram` / `recv_datagram` — per-session unreliable
   datagrams; cross-session payloads surface as `Error::Internal` on

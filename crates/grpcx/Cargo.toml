@@ -32,8 +32,13 @@ default = [
     "transport-h2",
     "transport-h2-tls",
     "transport-tcp-mux",
+    "transport-wt",
 ]
 transport-h3 = ["dep:grpcx-crypto", "dep:grpcx-quic", "dep:grpcx-h3", "dep:grpcx-io", "dep:grpcx-rt"]
+# WebTransport (draft-02, the revision browsers speak) on the
+# H/3 edge: a session handler surface plus gRPC calls, one per
+# WebTransport bidi stream, framed as `grpcx/tcp-mux` records.
+transport-wt = ["transport-h3", "transport-tcp-mux", "dep:grpcx-wt"]
 # The WebSocket-multiplex fallback transport (v0.6+).
 # Pure `no_std + alloc` — pulls only L9.
 transport-ws-mux = ["dep:grpcx-ws", "dep:grpcx-io", "dep:grpcx-rt"]
@@ -75,6 +80,10 @@ transport-shmem = ["transport-uds"]
 # The transport test servers need their transport; without it
 # cargo skips them instead of failing to find `main`.
 [[example]]
+name = "wt_browser_server"
+required-features = ["transport-wt"]
+
+[[example]]
 name = "uds_test_server"
 required-features = ["transport-uds"]
 
@@ -89,13 +98,13 @@ required-features = ["transport-tcp-mux"]
 [dependencies]
 # Transport edges — optional, see [features]. The dep
 # direction rule applies:
-# lower-layer `grpcx-*` only. grpcx-wt (L6, browser
-# WebTransport) is a v1.x edge; the grpcx-pb (L8) codegen
+# lower-layer `grpcx-*` only. The grpcx-pb (L8) codegen
 # edge stays out of L10 — codegen consumers depend on
 # both crates directly.
 grpcx-crypto = { path = "../grpcx-crypto", optional = true }
 grpcx-quic = { path = "../grpcx-quic", optional = true }
 grpcx-h3 = { path = "../grpcx-h3", version = "1.3.0", optional = true }
+grpcx-wt = { path = "../grpcx-wt", optional = true }
 grpcx-ws = { path = "../grpcx-ws", version = "1.1.0", optional = true }
 grpcx-h2 = { path = "../grpcx-h2", version = "0.3.0", optional = true }
 

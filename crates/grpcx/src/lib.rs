@@ -83,9 +83,13 @@ pub mod transport_shmem;
 mod transport_tcp_mux_v2;
 #[cfg(feature = "transport-uds")]
 mod transport_uds;
+#[cfg(feature = "transport-wt")]
+mod transport_wt;
 pub mod wire_v2;
 #[cfg(feature = "transport-ws-mux")]
 mod wsmux;
+#[cfg(feature = "transport-wt")]
+mod wt_rpc;
 
 pub use alpn::{build_alt_svc_header, parse_alt_svc_header, select_alpn_transport};
 pub use framing::{
@@ -127,8 +131,12 @@ pub use transport_shmem::ShmemConnection;
 pub use transport_tcp_mux_v2::{TcpMuxV2Connection, TcpMuxV2ServerConn};
 #[cfg(feature = "transport-uds")]
 pub use transport_uds::{UdsConnection, UdsServerConn};
+#[cfg(feature = "transport-wt")]
+pub use transport_wt::{WtHandler, WtSessionIo, serve_wt_until};
 #[cfg(feature = "transport-ws-mux")]
 pub use wsmux::{WsMuxServerConn, WsUnaryCall};
+#[cfg(feature = "transport-wt")]
+pub use wt_rpc::WT_RPC_PATH;
 
 // ============================================================
 // Service abstraction.
