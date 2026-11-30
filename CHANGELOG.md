@@ -547,7 +547,8 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   the stream may open, and the entry stays until they have gone.
 - A bidirectional stream of ours closed before anything named it on
   the wire is cancelled (RESET_STREAM and STOP_SENDING, error code 0)
-  instead of dropped: a higher id of ours going out later opens it for
+  instead of dropped, so the application sees a reset event for it: a
+  higher id of ours going out later opens it for
   the peer (RFC 9000 §3.2), and without STOP_SENDING a peer need never
   end its side, so its record would never clear. Once the frames have
   gone it counts like any stream of ours closed without the peer's

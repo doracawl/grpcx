@@ -19,10 +19,9 @@
 //! PTO loss recovery, RFC 9002 RTT estimation, handshake-
 //! plane CRYPTO retransmit, persistent-congestion
 //! collapse, and congestion control (CUBIC default,
-//! NewReno fallback). Time
-//! is caller-injected (sans-IO) via [`Connection::pump_at`];
-//! untimed pumps never advance the clock, so no timer fires
-//! and pre-1.6 behavior is preserved exactly.
+//! NewReno fallback). Time is caller-injected (sans-IO) via
+//! [`Connection::pump_at`]; untimed pumps never advance the clock, so no
+//! timer fires and pre-1.6 behavior is preserved exactly.
 
 use crate::Error;
 use crate::frame::{Frame, decode_frame, encode_frame};
