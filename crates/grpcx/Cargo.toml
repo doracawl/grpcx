@@ -72,6 +72,20 @@ transport-uds = ["dep:grpcx-io", "dep:grpcx-rt"]
 # for the control-channel byte path.
 transport-shmem = ["transport-uds"]
 
+# The transport test servers need their transport; without it
+# cargo skips them instead of failing to find `main`.
+[[example]]
+name = "uds_test_server"
+required-features = ["transport-uds"]
+
+[[example]]
+name = "shmem_test_server"
+required-features = ["transport-shmem"]
+
+[[example]]
+name = "tcp_mux_v2_test_server"
+required-features = ["transport-tcp-mux"]
+
 [dependencies]
 # Transport edges — optional, see [features]. The dep
 # direction rule applies:

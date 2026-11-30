@@ -3,8 +3,6 @@
 //! passed as `argv[1]`, registers a small `TestService`,
 //! and serves until SIGINT / SIGTERM.
 
-#![cfg(feature = "transport-shmem")]
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
