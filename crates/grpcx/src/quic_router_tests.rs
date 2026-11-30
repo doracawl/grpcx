@@ -7,7 +7,7 @@ use crate::wt_rpc::{RpcOverWt, WT_RPC_PATH};
 use crate::{Metadata, Method, RpcError, RpcKind, Server, Service};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::time::Duration;
 use grpcx_crypto::TlsConfig;
 use std::net::UdpSocket;
@@ -64,11 +64,13 @@ fn ended_tasks_leave_the_table_without_further_datagrams() {
     let addr = free_addr();
     let stats = Arc::new(RouterStats::default());
     let stop = Arc::new(AtomicBool::new(false));
-    let (s2, a2, st2) = (stats.clone(), addr.clone(), stop.clone());
+    let started = Arc::new(AtomicUsize::new(0));
+    let (s2, a2, st2, n2) = (stats.clone(), addr.clone(), stop.clone(), started.clone());
     let router = std::thread::spawn(move || {
         // each task ends after its first datagram, like a
         // connection that closed
         serve_with(&a2, &st2, &s2, |a| {
+            n2.fetch_add(1, Ordering::Relaxed);
             Some(async move {
                 let _ = a.rx.recv().await;
             })
@@ -76,12 +78,14 @@ fn ended_tasks_leave_the_table_without_further_datagrams() {
         .unwrap();
     });
     let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-    std::thread::sleep(Duration::from_millis(100));
-    for i in 0..40u8 {
-        client.send_to(&garbage_initial(i + 1), &addr).unwrap();
-    }
-    wait_for("connections to start", 5, || {
-        stats.routes.load(Ordering::Relaxed) > 0
+    // UDP gives no sign the router is bound yet: send until 40
+    // tasks have started
+    wait_for("tasks to start", 10, || {
+        for i in 0..40u8 {
+            client.send_to(&garbage_initial(i + 1), &addr).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        started.load(Ordering::Relaxed) >= 40
     });
     wait_for("the table to empty", 5, || {
         stats.conns.load(Ordering::Relaxed) == 0 && stats.routes.load(Ordering::Relaxed) == 0
@@ -111,11 +115,12 @@ fn garbage_initials_time_out_and_a_real_client_still_gets_in() {
         .unwrap();
     });
     let junk = UdpSocket::bind("127.0.0.1:0").unwrap();
-    std::thread::sleep(Duration::from_millis(100));
-    for i in 0..60u8 {
-        junk.send_to(&garbage_initial(i + 1), &addr).unwrap();
-    }
-    wait_for("garbage connections", 5, || {
+    // send until the router is up and holds all 60
+    wait_for("garbage connections", 10, || {
+        for i in 0..60u8 {
+            junk.send_to(&garbage_initial(i + 1), &addr).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(20));
         stats.conns.load(Ordering::Relaxed) == 60
     });
     // nothing completes them: the handshake deadline ends them
