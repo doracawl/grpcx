@@ -51,7 +51,13 @@ impl Guard {
     /// Hold back what an unvalidated server may not send yet,
     /// and release what it may.
     pub(super) fn gate(&mut self, out: &mut Vec<Vec<u8>>) {
-        if self.validated && self.held.is_empty() {
+        if self.validated {
+            // held datagrams go first, nothing is capped any more
+            if !self.held.is_empty() {
+                let fresh = core::mem::take(out);
+                out.extend(self.held.drain(..));
+                out.extend(fresh);
+            }
             return;
         }
         for d in out.drain(..) {
@@ -61,7 +67,7 @@ impl Guard {
         }
         let budget = AMPLIFICATION_FACTOR * self.received;
         while let Some(d) = self.held.front() {
-            if !self.validated && self.sent + d.len() as u64 > budget {
+            if self.sent + d.len() as u64 > budget {
                 break;
             }
             self.sent += d.len() as u64;
@@ -97,7 +103,11 @@ impl Connection {
             arm(self.guard.handshake_deadline_us);
         }
         if self.established && self.last_inbound_us > 0 {
-            arm(self.last_inbound_us.saturating_add(self.keepalive_us));
+            // a PING already sent for this quiet spell moves the
+            // next one on, or a vanished peer would read as a
+            // deadline in the past until the idle timeout
+            let probe_from = self.last_inbound_us.max(self.last_keepalive_us);
+            arm(probe_from.saturating_add(self.keepalive_us));
             arm(self.last_inbound_us.saturating_add(self.idle_timeout_us));
         }
         deadline

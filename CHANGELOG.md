@@ -667,6 +667,10 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
 - A server refuses client transport parameters only a server may send
   (stateless_reset_token, preferred_address,
   retry_source_connection_id, original_destination_connection_id).
+- A keepalive PING already sent moves the next keepalive deadline, so
+  a peer that vanished costs a few wakeups instead of a 1 ms spin until
+  the idle timeout; once the client's address is validated, held and
+  new datagrams all go out uncapped.
 - `next_deadline_us()` adds keepalive, idle and handshake deadlines to
   `next_wakeup_us()`, so a driver can park until the next one;
   `TransportParams::encode_with_max_idle_timeout(ms)`.

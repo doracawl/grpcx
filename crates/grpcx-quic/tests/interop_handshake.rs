@@ -81,3 +81,101 @@ fn junk_after_a_coalesced_packet_is_ignored() {
     let out = s.pump(Some(&first[0])).expect("server");
     assert!(!out.is_empty(), "the Initial before the junk is answered");
 }
+
+/// Drive to 1-RTT on a timed clock; returns the clock.
+fn establish_timed(c: &mut QuicConnection, s: &mut QuicConnection) -> u64 {
+    let mut now = 1_000u64;
+    let mut to_s: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..40 {
+        let mut to_c = Vec::new();
+        for d in to_s.drain(..) {
+            to_c.extend(s.pump_at(Some(&d), false, now).expect("server"));
+        }
+        to_c.extend(s.pump_at(None, true, now).expect("server idle"));
+        for d in to_c {
+            to_s.extend(c.pump_at(Some(&d), false, now).expect("client"));
+        }
+        to_s.extend(c.pump_at(None, true, now).expect("client idle"));
+        now += 1_000;
+    }
+    assert!(c.is_established() && s.is_established());
+    now
+}
+
+#[test]
+fn a_vanished_peer_costs_a_bounded_number_of_wakeups() {
+    let (mut c, mut s) = pair();
+    s.set_keepalive_us(10_000_000);
+    s.set_idle_timeout_us(30_000_000);
+    let mut now = establish_timed(&mut c, &mut s);
+    // the client is gone: the server pumps only when its next
+    // deadline comes, at least 1 ms apart, like a parking driver
+    let mut wakes = 0;
+    let end = loop {
+        let next = s.next_deadline_us().expect("an armed deadline");
+        now = next.max(now + 1_000);
+        wakes += 1;
+        match s.pump_at(None, true, now) {
+            Ok(_) => {}
+            Err(e) => break e,
+        }
+        assert!(wakes < 10_000, "woke {wakes} times by {now} us");
+    };
+    assert_eq!(end, grpcx_quic::Error::Timeout);
+    // keepalive PINGs and their probe retries (backoff capped at
+    // 64 PTOs, a few ms each on this clock) over 30 s: a few a
+    // second, where a 1 ms spin would be ~20 000
+    assert!(wakes < 500, "{wakes} wakeups before the idle timeout");
+}
+
+#[test]
+fn a_flight_held_by_the_amplification_limit_goes_out_after_validation() {
+    // a certificate of several KiB: the server's first flight is
+    // more than three times the client's 1200-byte Initial
+    let names: Vec<String> = (0..300).map(|i| format!("host-{i:03}.example")).collect();
+    let mut names_with_localhost = vec!["localhost".to_string()];
+    names_with_localhost.extend(names);
+    let params = CertificateParams::new(names_with_localhost).expect("params");
+    let kp = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("kp");
+    let cert = params.self_signed(&kp).expect("cert");
+    assert!(
+        cert.der().len() > 4000,
+        "cert of {} bytes",
+        cert.der().len()
+    );
+    let mut stls = TlsConfig::server(&[cert.der()], &kp.serialize_der()).expect("server");
+    stls.set_alpn(&[b"h3"]);
+    let mut ctls = TlsConfig::client();
+    ctls.add_root_cert(cert.der()).expect("root");
+    ctls.set_alpn(&[b"h3"]);
+    let tp = TransportParams::default().encode();
+    let mut c = QuicConnection::new_client(&ctls, "localhost", tp.clone()).expect("client");
+    let mut s = QuicConnection::new_server(&stls, tp).expect("server");
+
+    let hello = c.pump(None).expect("hello");
+    let received: usize = hello.iter().map(Vec::len).sum();
+    let mut first = Vec::new();
+    for d in &hello {
+        first.extend(s.pump(Some(d)).expect("server"));
+    }
+    let sent: usize = first.iter().map(Vec::len).sum();
+    assert!(
+        sent <= 3 * received,
+        "sent {sent} for {received} before validation"
+    );
+    // untimed pumps never resend: the client can only finish with
+    // the held datagrams, released by its first Handshake packet
+    let mut to_c = first;
+    for _ in 0..12 {
+        let mut to_s = Vec::new();
+        for d in to_c.drain(..) {
+            to_s.extend(c.pump(Some(&d)).expect("client"));
+        }
+        to_s.extend(c.pump(None).expect("client idle"));
+        for d in to_s {
+            to_c.extend(s.pump(Some(&d)).expect("server"));
+        }
+        to_c.extend(s.pump(None).expect("server idle"));
+    }
+    assert!(c.is_established() && s.is_established());
+}
