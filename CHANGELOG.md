@@ -91,9 +91,11 @@ pipelines or the v2 wire pipelines transparently.
   messages of at most 4 MiB + 16 bytes (one mux frame), whole or
   fragmented; a frame header declaring more, or fragments adding up to
   more, close the link with 1009 before the bytes are buffered: the
-  Close is the last frame the server sends, it then half-closes the
-  socket, drops what the peer still sends and stops dispatching, and
-  ends the connection once the peer closes or after 1 s. On a link
+  Close is the last frame the server sends; once it is written the
+  server half-closes the socket (over TLS after a `close_notify`),
+  and it drops what the peer still sends and stops dispatching. The
+  connection ends once the peer closes, and at most 1 s after the
+  Close was queued even if the peer never reads it. On a link
   without windows the unread request bytes of a link's calls and the
   request bodies waiting for their call are capped at 16 MiB together,
   and one waiting body at 4 MiB + 5 bytes (a plain call's whole request
@@ -915,6 +917,10 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   its files change or `reload()` is called), `set_alpn()`,
   `validity()`. No signal handler or file
   watcher is installed; the server decides when to call these.
+- `TlsConnection::close_notify()` — the `close_notify` alert as wire
+  bytes, to send before a connection's write side ends; and
+  `TlsConnection::peer_closed()` — whether the peer's `close_notify`
+  arrived among the bytes decrypted so far.
 
 ---
 

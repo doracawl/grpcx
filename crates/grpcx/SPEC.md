@@ -209,7 +209,8 @@ most 16 MiB of unread request bytes for all streams of one link
 together, request bodies waiting for their call included, and at
 most 4 MiB + 5 bytes in one waiting body (a plain, non-streaming
 call's whole request body, message prefixes included, waits there
-until its END, so one 4 MiB message with its prefix fits); a stream whose data would pass either ends with
+until its END, so one 4 MiB message with its prefix fits); a
+stream whose data would pass either ends with
 `RESOURCE_EXHAUSTED` (and an `RST` once its call started). On a
 windowed link a plain call collects at most 4 MiB of request
 messages, and the plain calls of one link at most 16 MiB
@@ -227,10 +228,12 @@ A grpcx server takes WebSocket messages (one mux frame each) of at
 most 4 MiB + 16 bytes, in one frame or in fragments; a frame
 header that declares more, or fragments that add up to more,
 close the link with code 1009 before the bytes are buffered. The
-Close is the last frame the server sends; it then half-closes the
-TCP connection and reads and drops the peer's bytes until the peer
-closes, for at most 1 s, so unread data does not turn the close
-into a reset.
+Close is the last frame the server sends. Once it is written the
+server half-closes the connection (over TLS after a
+`close_notify`), and it reads and drops the peer's bytes until the
+peer closes, so unread data does not turn the close into a reset.
+The connection ends at most 1 s after the Close was queued, whether
+or not the peer has read it.
 
 ### Header-list serialization
 
