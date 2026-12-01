@@ -1,6 +1,7 @@
 //! HMAC (RFC 2104) and HKDF (RFC 5869) over the crate's [`Hash`] family.
 
-use crate::{Hash, hash_impl};
+use crate::Hash;
+use crate::hash::hash_impl;
 use alloc::vec::Vec;
 
 /// HMAC over a [`Hash`] — RFC 2104. Generic on the hash so each
