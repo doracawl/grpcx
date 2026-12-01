@@ -231,6 +231,21 @@ generation of a counter = counter >> 24
   (`Ended`). A caller treats a transport that closes before
   `RecordOpener::is_ended` as an abnormal end.
 - Framing records on the transport is the caller's job.
+- **Clocks and sleep.** The hour and the 10-minute grace are measured
+  on `std::time::Instant`, which does not advance while the machine
+  sleeps on macOS and iOS (`CLOCK_UPTIME_RAW`) or Linux
+  (`CLOCK_MONOTONIC`). Two effects follow. A sender that slept keeps
+  sealing under a key older than an hour of real time; a receiver that
+  stayed awake has retired that key, refuses the records (`Replay`),
+  and the stream ends. A receiver that slept keeps an old key past the
+  10-minute grace by the length of its sleep. Neither std nor ring has
+  a monotonic clock that counts sleep (`SystemTime` counts it but jumps
+  when the wall clock is set), so the crate does not use one. Callers
+  must be ready to rebuild a stream on a new stream id whenever a
+  record is refused, which they need anyway after any refused record.
+  A caller that has a clock counting sleep (`mach_continuous_time`,
+  `CLOCK_BOOTTIME`) can pass `Instant::now()` plus the total time slept
+  to the `*_at` and `rekey_if_due` calls instead.
 
 ## What the relay learns
 

@@ -27,7 +27,9 @@ pub const RECORD_HEADER_LEN: usize = 8;
 pub const RECORD_OVERHEAD: usize = RECORD_HEADER_LEN + 16;
 /// Records sealed under one key before the next is derived.
 pub const RECORDS_PER_KEY: u64 = 1 << 24;
-/// How long a sealer uses one key before moving to the next.
+/// How long a sealer uses one key before moving to the next. Measured
+/// on [`Instant`], which stops while the machine sleeps; pass a clock
+/// that counts sleep to the `*_at` calls if one is at hand.
 pub const MAX_RECORD_AGE: Duration = Duration::from_secs(3600);
 /// How much longer than [`MAX_RECORD_AGE`] an opener keeps a key the
 /// peer has gone quiet on, to allow for records still in flight.
