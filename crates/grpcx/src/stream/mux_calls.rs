@@ -19,16 +19,16 @@ const UNWINDOWED_ROUND: usize = 256 * 1024;
 /// call on a link without windows fails rather than add more.
 /// Plain calls collecting their requests count in on both kinds
 /// of link, as do request bodies a server holds before their
-/// call starts on a link without windows: a plain call's whole
-/// request body waits there, and a 16 MiB one with its framing
-/// has to fit.
-pub(crate) const LINK_BUDGET: usize = 32 << 20;
+/// call starts on a link without windows.
+pub(crate) const LINK_BUDGET: usize = 16 << 20;
 
 #[derive(Default)]
 pub(crate) struct MuxCalls {
     calls: BTreeMap<u32, MuxCall>,
     pub(crate) windowed: bool,
     budget: Arc<AtomicUsize>,
+    /// The call the next flush serves first.
+    next: u32,
 }
 
 impl MuxCalls {
@@ -37,6 +37,7 @@ impl MuxCalls {
             calls: BTreeMap::new(),
             windowed,
             budget: Arc::default(),
+            next: 0,
         }
     }
 
@@ -88,18 +89,44 @@ impl MuxCalls {
         self.calls.insert(sid, call);
     }
 
-    /// Outbound mux frames of every call; finished calls go.
-    pub(crate) fn flush(&mut self, out: &mut Vec<Vec<u8>>) -> bool {
-        let mut progressed = false;
-        let room = if self.windowed {
+    /// Outbound mux frames of the calls, at most about `room`
+    /// bytes in all (taken off `room`), starting after the call
+    /// the last flush stopped at; finished calls go.
+    pub(crate) fn flush(&mut self, out: &mut Vec<Vec<u8>>, room: &mut usize) -> bool {
+        let per_call = if self.windowed {
             usize::MAX
         } else {
             UNWINDOWED_ROUND
         };
-        self.calls.retain(|sid, c| {
-            progressed |= c.produce(*sid, room, out);
-            !c.finished()
-        });
+        let mut progressed = false;
+        let mut turn = |sid: u32, c: &mut MuxCall, room: &mut usize| {
+            if *room == 0 {
+                return false;
+            }
+            let n0 = out.len();
+            progressed |= c.produce(sid, per_call.min(*room), out);
+            let n: usize = out[n0..].iter().map(Vec::len).sum();
+            *room = room.saturating_sub(n);
+            true
+        };
+        let start = self.next;
+        let mut stop = None;
+        for (sid, c) in self.calls.range_mut(start..) {
+            if !turn(*sid, c, room) {
+                stop = Some(*sid);
+                break;
+            }
+        }
+        if stop.is_none() {
+            for (sid, c) in self.calls.range_mut(..start) {
+                if !turn(*sid, c, room) {
+                    stop = Some(*sid);
+                    break;
+                }
+            }
+        }
+        self.next = stop.unwrap_or(start);
+        self.calls.retain(|_, c| !c.finished());
         progressed
     }
 

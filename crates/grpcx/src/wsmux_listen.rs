@@ -14,6 +14,19 @@ impl crate::transport_common::TcpServeConn for WsMuxServerConn {
     fn attach(&mut self, cx: crate::stream::ConnCtx) {
         self.cx = Some(cx);
     }
+    fn limit_output(&mut self, room: usize) {
+        self.out_room = room;
+    }
+    fn next_wait(&self) -> Option<core::time::Duration> {
+        self.liveness.next_wait()
+    }
+    fn tick(&mut self) -> Result<(), RpcError> {
+        if self.liveness.check(self.is_ready(), "ws-mux: link dead")? {
+            let ping = crate::mux::encode_mux_frame(0, crate::mux::MUX_PING, false, &[]);
+            self.out_queue.push(super::super::binary_frame(ping, None));
+        }
+        Ok(())
+    }
 }
 
 impl Server {

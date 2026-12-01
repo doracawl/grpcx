@@ -181,7 +181,9 @@ request never reaches the handler.
 
 Stream IDs: odd = client-initiated, starting at 1,
 ascending; even reserved for server-initiated streams
-(unused at v1.0 — no push). Stream 0 is reserved.
+(unused at v1.0 — no push). Stream 0 is reserved for the
+link-level `PING` / `PONG`; a `HEADERS` on it is a protocol
+violation that closes the link.
 
 ### Per-stream windows
 
@@ -203,11 +205,15 @@ per-stream flow control on the link, in both directions:
 Without the subprotocol neither side sends `WINDOW`; a stalled
 reader then holds back nothing but its own buffers, and an
 implementation bounds what it holds on its own. grpcx holds at
-most 32 MiB of unread request bytes for all streams of one link
-together, request bodies waiting for their call included (and at
-most 4 MiB a plain, non-streaming call collects before it
-answers); a stream whose data would pass that ends with
-`RESOURCE_EXHAUSTED` (and an `RST` once its call started).
+most 16 MiB of unread request bytes for all streams of one link
+together, request bodies waiting for their call included, and at
+most 4 MiB in one waiting body (a plain, non-streaming call's
+whole request body, message prefixes included, waits there until
+its END); a stream whose data would pass either ends with
+`RESOURCE_EXHAUSTED` (and an `RST` once its call started). On a
+windowed link a plain call collects at most 4 MiB of request
+messages, and the plain calls of one link at most 16 MiB
+together.
 
 A server keeps state only for streams a `HEADERS` opened, at most
 1024 at a time (a `HEADERS` past that is answered with `RST`).
@@ -216,6 +222,11 @@ opened that has no state belongs to a stream that ended: a
 `HEADERS` there is answered with `RST`, other frames are dropped.
 On a windowed link, `DATA` or `TRAILERS` for an id above it (a
 stream that never opened) is a protocol violation.
+
+A grpcx server takes WebSocket messages (one mux frame each) of at
+most 4 MiB + 16 bytes, in one frame or in fragments; a frame
+header that declares more, or fragments that add up to more,
+close the link with code 1009 before the bytes are buffered.
 
 ### Header-list serialization
 

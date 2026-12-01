@@ -176,7 +176,7 @@ impl WsLink {
                 progressed = true;
             }
             if before < SEND_HIGH {
-                progressed |= self.calls.flush(&mut out);
+                progressed |= self.calls.flush(&mut out, &mut (SEND_HIGH - before));
             }
         }
         if self.liveness.check(self.open, "ws-mux: link dead")? {

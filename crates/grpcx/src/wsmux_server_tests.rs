@@ -8,6 +8,7 @@ use crate::mux::{
     encode_mux_frame,
 };
 use crate::stream::ConnCtx;
+use crate::stream::batch::BATCH_CAP;
 use crate::stream::mux_calls::{LINK_BUDGET, MAX_CALLS};
 use crate::{Metadata, Server, encode_request_headers};
 use alloc::string::ToString;
@@ -121,7 +122,7 @@ fn unwindowed_request_bodies_share_the_link_budget() {
     let mut conn = unwindowed();
     let chunk = alloc::vec![0u8; 64 * 1024];
     let mut answered = 0;
-    for i in 0..80u32 {
+    for i in 0..40u32 {
         conn.pump(Some(&headers(2 * i + 1))).unwrap();
         for _ in 0..8 {
             let out = conn
@@ -158,4 +159,96 @@ fn headers_for_a_used_id_are_reset() {
     let out = conn.pump(Some(&headers(1))).unwrap();
     assert_eq!(mux_types(&out), alloc::vec![(1, MUX_RST)]);
     assert_eq!(conn.open_streams(), 0);
+}
+
+/// Without windows a plain call's whole request body waits in the
+/// server until its END; it holds at most what a plain call may
+/// collect on any link, well below the link budget.
+#[test]
+fn an_unwindowed_plain_body_is_capped() {
+    let mut conn = unwindowed();
+    let chunk = alloc::vec![0u8; 64 * 1024];
+    conn.pump(Some(&headers(1))).unwrap();
+    let mut answer = Vec::new();
+    for _ in 0..80 {
+        let out = conn.pump(Some(&frame(1, MUX_DATA, false, &chunk))).unwrap();
+        answer.extend(out);
+        assert!(conn.held_bodies() <= BATCH_CAP);
+    }
+    let (f, _) = grpcx_ws::decode_frame(&answer[0]).unwrap();
+    let (sid, ty, end, payload) = decode_mux_frame(&f.payload).unwrap();
+    assert_eq!((sid, ty, end), (1, MUX_HEADERS, true));
+    let meta = crate::mux::decode_header_list(payload).unwrap();
+    assert!(
+        meta.headers
+            .iter()
+            .any(|(k, v)| k == "grpc-status" && v.as_slice() == b"8"),
+        "{meta:?}"
+    );
+    assert_eq!(conn.open_streams(), 0);
+}
+
+/// The close frame among the server's output, as its code.
+fn close_code(out: &[Vec<u8>]) -> Option<u16> {
+    out.iter().find_map(|o| {
+        let (f, _) = grpcx_ws::decode_frame(o).ok()?;
+        if f.opcode != grpcx_ws::Opcode::Close {
+            return None;
+        }
+        let (code, _) = grpcx_ws::decode_close_payload(&f.payload).ok()?;
+        code.map(|c| c.to_u16())
+    })
+}
+
+/// A WS frame header declaring more than any call accepts closes
+/// the link with 1009 before its payload is buffered.
+#[test]
+fn an_oversized_ws_frame_closes_the_link() {
+    let mut conn = unwindowed();
+    // FIN + binary, masked, 64-bit length of 64 MiB, mask key
+    let mut head = alloc::vec![0x82u8, 0xFF];
+    head.extend_from_slice(&(64u64 << 20).to_be_bytes());
+    head.extend_from_slice(&[1, 2, 3, 4]);
+    let out = conn.pump(Some(&head)).unwrap();
+    assert_eq!(close_code(&out), Some(1009));
+    assert!(conn.pump(None).is_err());
+}
+
+/// Continuation frames that together pass the limit close the link
+/// too, each of them small enough on its own.
+#[test]
+fn an_oversized_fragmented_message_closes_the_link() {
+    let mut conn = unwindowed();
+    let piece = alloc::vec![0u8; 1 << 20];
+    let mut out = Vec::new();
+    for i in 0..8 {
+        let mut wire = Vec::new();
+        grpcx_ws::encode_frame(
+            &grpcx_ws::Frame {
+                fin: false,
+                opcode: if i == 0 {
+                    grpcx_ws::Opcode::Binary
+                } else {
+                    grpcx_ws::Opcode::Continuation
+                },
+                mask: Some([1, 2, 3, 4]),
+                payload: piece.clone(),
+                ..grpcx_ws::Frame::default()
+            },
+            &mut wire,
+        );
+        match conn.pump(Some(&wire)) {
+            Ok(o) => out.extend(o),
+            Err(_) => break,
+        }
+    }
+    assert_eq!(close_code(&out), Some(1009));
+}
+
+/// HEADERS on the reserved stream id 0 breaks the link (the mux
+/// frame decoder refuses it) instead of drawing an RST.
+#[test]
+fn headers_on_stream_zero_break_the_link() {
+    let mut conn = unwindowed();
+    assert!(conn.pump(Some(&headers(0))).is_err());
 }

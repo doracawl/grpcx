@@ -44,6 +44,16 @@ pub(crate) trait TcpServeConn {
     fn next_wait(&self) -> Option<Duration> {
         None
     }
+
+    /// At most `room` more bytes from the connection's streaming
+    /// calls until the next call; their frames stop there.
+    fn limit_output(&mut self, _room: usize) {}
+
+    /// Run the connection's timers while it neither reads nor
+    /// produces (a full send backlog); `Err`: the link is dead.
+    fn tick(&mut self) -> Result<(), RpcError> {
+        Ok(())
+    }
 }
 
 /// [`serve_tcp_until_with`] over a bare [`TcpTransport`]

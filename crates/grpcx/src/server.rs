@@ -19,6 +19,9 @@ pub struct Server {
     /// server-side-liveness-off decision stands; this is
     /// reaping, not probing.
     max_connection_idle: Option<core::time::Duration>,
+    /// See [`set_max_send_stall`](Self::set_max_send_stall);
+    /// `None`: the default.
+    max_send_stall: Option<core::time::Duration>,
     #[cfg(any(feature = "transport-h3", feature = "transport-ws-mux"))]
     streaming: alloc::sync::Arc<Vec<Box<dyn crate::StreamingService>>>,
     /// Wakeups of parked connection tasks, all serve loops.
@@ -44,6 +47,21 @@ impl Server {
 
     pub(crate) fn max_connection_idle(&self) -> Option<core::time::Duration> {
         self.max_connection_idle
+    }
+
+    /// How long a TCP serve-loop connection (h2c, tcp-mux, ws-mux)
+    /// keeps a peer that takes none of the bytes it has queued for
+    /// it once that queue is full (1 MiB): the connection then
+    /// neither reads nor produces, so without this limit a peer
+    /// that stops reading and writing would hold it forever.
+    /// Default 30 s; `Duration::MAX` keeps such peers.
+    pub fn set_max_send_stall(&mut self, stall: core::time::Duration) {
+        self.max_send_stall = Some(stall);
+    }
+
+    pub(crate) fn max_send_stall(&self) -> core::time::Duration {
+        self.max_send_stall
+            .unwrap_or(core::time::Duration::from_secs(30))
     }
 
     /// Register a service. The server walks the

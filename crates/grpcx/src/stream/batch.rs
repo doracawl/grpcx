@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// Request bytes one plain call may collect.
-const BATCH_CAP: usize = MAX_MESSAGE;
+pub(crate) const BATCH_CAP: usize = MAX_MESSAGE;
 
 fn exhausted() -> OutEnd {
     let s = Status {

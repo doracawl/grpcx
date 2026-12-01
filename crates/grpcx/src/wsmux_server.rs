@@ -5,20 +5,19 @@
 // machinery so its DATA stays within credit both ways.
 
 use super::{binary_frame, find_header_end};
-use crate::mux::{
-    MUX_DATA, MUX_HEADERS, MUX_PING, MUX_PONG, MUX_RST, MUX_TRAILERS, RecvStream,
-    WS_MUX_WINDOW_PROTOCOL, decode_mux_frame, dispatch_one_mux, encode_mux_frame, route_mux_frame,
-};
-use crate::stream::mux_calls::{INITIAL_BODY, MAX_CALLS, MuxCalls};
+use crate::mux::{RecvStream, WS_MUX_WINDOW_PROTOCOL, dispatch_one_mux, encode_mux_frame};
+use crate::stream::mux_calls::MuxCalls;
 use crate::{RpcError, Server, parse_request_headers};
 use alloc::collections::BTreeMap;
 use alloc::string::ToString;
 use alloc::vec::Vec;
-use grpcx_ws::{Handshake, Reassembler, ReassemblyOutput};
+use grpcx_ws::{Handshake, Reassembler};
 
 enum WsServerState {
     AwaitUpgrade,
     Open,
+    /// A Close went out; the next pump ends the link.
+    Closing,
 }
 
 /// Server side of one `grpcx/ws-mux` connection
@@ -36,6 +35,9 @@ pub struct WsMuxServerConn {
     cx: Option<crate::stream::ConnCtx>,
     /// Highest stream id that opened (ids ascend).
     max_opened: u32,
+    /// Bytes the streaming calls may still hand over before the
+    /// driver makes room (see `limit_output`).
+    out_room: usize,
 }
 
 impl Drop for WsMuxServerConn {
@@ -59,12 +61,13 @@ impl Server {
             state: WsServerState::AwaitUpgrade,
             in_buf: Vec::new(),
             out_queue: Vec::new(),
-            reasm: Reassembler::new(),
+            reasm: Reassembler::with_max_message(inbound::MAX_WS_MESSAGE),
             streams: BTreeMap::new(),
             liveness,
             calls: MuxCalls::new(false),
             cx: None,
             max_opened: 0,
+            out_room: usize::MAX,
         }
     }
 }
@@ -88,6 +91,9 @@ impl WsMuxServerConn {
     /// Feed inbound bytes (or `None`) and collect outbound
     /// byte chunks.
     pub fn pump(&mut self, incoming: Option<&[u8]>) -> Result<Vec<Vec<u8>>, RpcError> {
+        if matches!(self.state, WsServerState::Closing) {
+            return Err(RpcError::Transport("ws: message too big"));
+        }
         if let Some(bytes) = incoming
             && !bytes.is_empty()
         {
@@ -132,80 +138,6 @@ impl WsMuxServerConn {
         Ok(core::mem::take(&mut self.out_queue))
     }
 
-    /// Decode every whole WS message and route its mux frame.
-    fn drain(&mut self) -> Result<(), RpcError> {
-        loop {
-            let (frame, used) = match grpcx_ws::decode_frame(&self.in_buf) {
-                Ok(r) => r,
-                Err(grpcx_ws::WsError::Truncated) => return Ok(()),
-                Err(_) => return Err(RpcError::Transport("ws: bad frame")),
-            };
-            self.in_buf.drain(..used);
-            match self.reasm.feed(frame) {
-                Ok(ReassemblyOutput::Message(msg)) => self.on_mux(&msg.payload)?,
-                Ok(_) => {}
-                Err(_) => return Err(RpcError::Transport("ws: protocol error")),
-            }
-        }
-    }
-
-    fn on_mux(&mut self, msg: &[u8]) -> Result<(), RpcError> {
-        let (sid, ty, end, payload) = decode_mux_frame(msg)?;
-        if ty == MUX_PING || ty == MUX_PONG {
-            if let Some(pong) = route_mux_frame(&mut self.streams, msg)? {
-                self.out_queue.push(binary_frame(pong, None));
-            }
-            return Ok(());
-        }
-        if let Some(r) = self.calls.route(sid, ty, end, payload) {
-            return r;
-        }
-        if !self.streams.contains_key(&sid) && !self.admit(sid, ty)? {
-            return Ok(());
-        }
-        let before = self.body_len(sid);
-        route_mux_frame(&mut self.streams, msg)?;
-        if !self.calls.windowed {
-            self.charge_body(sid, before);
-        }
-        if self.calls.windowed
-            && ty == MUX_DATA
-            && self
-                .streams
-                .get(&sid)
-                .is_some_and(|st| st.body.len() > INITIAL_BODY)
-        {
-            return Err(RpcError::Codec("mux: data beyond the granted window"));
-        }
-        Ok(())
-    }
-
-    /// Whether a frame for `sid`, which has no state, may create
-    /// some: only a HEADERS that opens a new id while fewer than
-    /// MAX_CALLS streams and calls are open. A HEADERS for an id
-    /// already used is answered with RST so the peer's call ends
-    /// instead of waiting; other frames for a stream that ended
-    /// are dropped; DATA or TRAILERS for an id that never opened
-    /// breaks a windowed link.
-    fn admit(&mut self, sid: u32, ty: u8) -> Result<bool, RpcError> {
-        match ty {
-            MUX_HEADERS => {
-                let fresh = sid > self.max_opened;
-                self.max_opened = self.max_opened.max(sid);
-                if !fresh || self.streams.len() + self.calls.len() >= MAX_CALLS {
-                    let rst = encode_mux_frame(sid, MUX_RST, false, &[]);
-                    self.out_queue.push(binary_frame(rst, None));
-                    return Ok(false);
-                }
-                Ok(true)
-            }
-            MUX_DATA | MUX_TRAILERS if sid > self.max_opened && self.calls.windowed => {
-                Err(RpcError::Codec("mux: data on a stream that never opened"))
-            }
-            _ => Ok(false),
-        }
-    }
-
     /// Open streams and calls (tests).
     #[cfg(test)]
     pub(crate) fn open_streams(&self) -> usize {
@@ -221,7 +153,7 @@ impl WsMuxServerConn {
     /// Queue every streaming call's outbound frames.
     fn flush_calls(&mut self) -> bool {
         let mut frames = Vec::new();
-        let progressed = self.calls.flush(&mut frames);
+        let progressed = self.calls.flush(&mut frames, &mut self.out_room);
         for f in frames {
             // server→client frames go unmasked (RFC 6455 §5.1)
             self.out_queue.push(binary_frame(f, None));
@@ -296,6 +228,8 @@ impl WsMuxServerConn {
 
 #[path = "wsmux_bodies.rs"]
 mod bodies;
+#[path = "wsmux_inbound.rs"]
+mod inbound;
 #[path = "wsmux_listen.rs"]
 mod listen;
 

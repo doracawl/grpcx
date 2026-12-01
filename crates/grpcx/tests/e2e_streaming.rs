@@ -358,3 +358,64 @@ fn unwindowed_stuck_peer_parks_its_connection() {
     sent();
     drop(stuck);
 }
+
+/// Many calls on a link without windows each have messages queued
+/// when the backlog empties: one round hands over no more than the
+/// room left below the backlog limit, not a share of every call,
+/// so what the handlers could send stays near their own queues.
+#[test]
+fn many_unwindowed_calls_keep_the_backlog_bounded() {
+    let f = Fixture::start(Kind::WsMux);
+    let _warm = f.connect(None);
+    let calls = 1000u64;
+    let stuck = stuck_peer(&f.addr, calls as u32, false);
+    // each handler queues 64 KiB of 1 KiB messages; on top come the
+    // server's 1 MiB backlog and the loopback socket buffers. A
+    // round that took up to 64 KiB from every call could add
+    // another 64 messages per call.
+    let cap = calls * 64 + 32 * 1024;
+    let sent = || {
+        let n = f.state.flood_sent.load(Ordering::Relaxed);
+        assert!(
+            n < cap,
+            "the handlers sent {n} messages to a peer that reads none"
+        );
+        n
+    };
+    settle(Duration::from_millis(500), Duration::from_secs(30), sent);
+    sent();
+    drop(stuck);
+}
+
+/// A peer that neither reads nor writes while the server has a
+/// full backlog for it is closed after the send-stall limit.
+#[test]
+fn a_peer_that_takes_nothing_is_closed() {
+    use std::io::Read;
+    let f = Fixture::start_with(Kind::WsMux, |s| {
+        s.set_max_send_stall(Duration::from_secs(1))
+    });
+    let _warm = f.connect(None);
+    let mut stuck = stuck_peer(&f.addr, 1, false);
+    settle(Duration::from_millis(500), Duration::from_secs(20), || {
+        f.state.flood_sent.load(Ordering::Relaxed)
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    // what the server queued before it gave up is still readable;
+    // after it, the connection ends
+    stuck
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut buf = vec![0u8; 1 << 16];
+    let mut got = 0usize;
+    loop {
+        match stuck.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
+            Err(e) => panic!("the server kept the connection: {e}"),
+        }
+        // a live connection streams on as soon as it is read
+        assert!(got < 32 << 20, "the server kept the connection");
+    }
+}

@@ -12,7 +12,7 @@
 // `StreamChannel`.
 
 #[cfg(feature = "transport-ws-mux")]
-mod batch;
+pub(crate) mod batch;
 pub(crate) mod call;
 mod client;
 #[cfg(feature = "transport-h3")]

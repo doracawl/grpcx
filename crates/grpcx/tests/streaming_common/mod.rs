@@ -217,8 +217,15 @@ fn free_port(kind: Kind) -> u16 {
 
 impl Fixture {
     pub fn start(kind: Kind) -> Self {
+        Self::start_with(kind, |_| {})
+    }
+
+    /// [`start`](Self::start) with the server tuned by `tune`
+    /// before it serves.
+    pub fn start_with(kind: Kind, tune: impl FnOnce(&mut Server)) -> Self {
         let state = Arc::new(SvcState::default());
         let mut server = Server::new();
+        tune(&mut server);
         server.register_streaming(Box::new(TestSvc(Arc::clone(&state))));
         server.register(Box::new(PlainSvc));
         let addr = format!("127.0.0.1:{}", free_port(kind));

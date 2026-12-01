@@ -5,6 +5,7 @@
 use super::super::binary_frame;
 use super::WsMuxServerConn;
 use crate::mux::{RecvStream, respond_status_mux};
+use crate::stream::batch::BATCH_CAP;
 use crate::stream::mux_calls::{LINK_BUDGET, MuxCalls};
 use crate::{Status, StatusCode};
 use alloc::collections::BTreeMap;
@@ -17,9 +18,12 @@ impl WsMuxServerConn {
     }
 
     /// On a link without windows, request bodies held before their
-    /// call starts or dispatches count into the link budget; a
-    /// stream whose body would pass it is answered
-    /// RESOURCE_EXHAUSTED and dropped.
+    /// call starts or dispatches count into the link budget, and
+    /// one body holds at most what a plain call may collect (a
+    /// plain call's whole body waits here until its END; a
+    /// streaming call's only until the next dispatch); a stream
+    /// whose body would pass either is answered RESOURCE_EXHAUSTED
+    /// and dropped.
     pub(super) fn charge_body(&mut self, sid: u32, before: usize) {
         let now = self.body_len(sid);
         let budget = self.calls.budget();
@@ -28,7 +32,7 @@ impl WsMuxServerConn {
             return;
         }
         let grown = now - before;
-        if budget.load(Ordering::Relaxed) + grown <= LINK_BUDGET {
+        if now <= BATCH_CAP && budget.load(Ordering::Relaxed) + grown <= LINK_BUDGET {
             budget.fetch_add(grown, Ordering::Relaxed);
             return;
         }
