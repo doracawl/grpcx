@@ -747,8 +747,7 @@ impl Server {
     /// served for `idle` are reaped (task exits). The
     /// blocking client does NOT auto-reconnect — a reaped
     /// client's next call fails and the caller
-    /// re-establishes. `None` (default) keeps connections
-    /// forever.
+    /// re-establishes. `None` (default) keeps them forever.
     pub fn set_max_connection_idle(&mut self, idle: Option<core::time::Duration>) {
         self.max_connection_idle = idle;
     }
