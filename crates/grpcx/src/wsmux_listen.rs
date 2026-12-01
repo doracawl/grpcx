@@ -18,6 +18,11 @@ impl crate::transport_common::TcpServeConn for WsMuxServerConn {
         self.out_room = room;
     }
     fn next_wait(&self) -> Option<core::time::Duration> {
+        // a closing link skips its liveness check (see `tick`) and
+        // the serve loop bounds how long it lives
+        if self.closing() {
+            return None;
+        }
         self.liveness.next_wait(self.is_ready())
     }
     fn closing(&self) -> bool {

@@ -82,3 +82,20 @@ fn an_unready_link_waits_for_its_death_check() {
     let wait = TcpServeConn::next_wait(&conn).unwrap();
     assert!(wait > Duration::from_secs(5), "parks for {wait:?}");
 }
+
+/// With liveness on, a closing link skips its liveness check, so
+/// the serve loop does not wake for it: the close is bounded by the
+/// loop's own deadline instead.
+#[test]
+fn a_closing_link_parks_without_a_liveness_wait() {
+    let mut conn = unwindowed();
+    conn.set_link_liveness(Duration::from_millis(10), Duration::from_millis(20));
+    let mut head = alloc::vec![0x82u8, 0xFF];
+    head.extend_from_slice(&(64u64 << 20).to_be_bytes());
+    head.extend_from_slice(&[1, 2, 3, 4]);
+    conn.pump(Some(&head)).unwrap();
+    assert!(conn.closing());
+    // past the death check's deadline: an open link would be due
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(TcpServeConn::next_wait(&conn), None);
+}

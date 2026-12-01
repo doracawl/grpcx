@@ -30,9 +30,11 @@ pub(super) struct TaskCtx {
 /// then waits until the backlog is below it again.
 const SEND_HIGH: usize = 1 << 20;
 
-/// Longest a closing connection keeps reading after its last bytes
-/// went out, so the peer's unread data does not turn the close into
-/// a reset that could cut those bytes off.
+/// Longest a connection lives once it starts closing: its last
+/// bytes go out and it keeps reading and dropping what the peer
+/// sends, so unread data does not turn the close into a reset that
+/// could cut those bytes off, but a peer that neither reads nor
+/// closes cannot hold it open.
 const CLOSE_LINGER: Duration = Duration::from_secs(1);
 
 /// Bytes one round reads before it dispatches, so a streaming
@@ -66,7 +68,8 @@ pub(super) async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
         max_stall: server.max_send_stall(),
         last_active: Instant::now(),
         stalled: None,
-        closed_at: None,
+        closing: None,
+        shut: false,
     };
     // the backlog a round left: what the socket takes while the
     // task is parked counts as progress of the next round
@@ -114,8 +117,10 @@ struct Clocks {
     last_active: Instant,
     /// Since when a full backlog has not shrunk.
     stalled: Option<Instant>,
-    /// Since when a closing connection's last bytes are written.
-    closed_at: Option<Instant>,
+    /// Since when the connection is closing.
+    closing: Option<Instant>,
+    /// The write side is shut: the last bytes are out.
+    shut: bool,
 }
 
 impl Clocks {
@@ -136,11 +141,14 @@ impl Clocks {
         if let Some(budget) = self.max_idle {
             deadline(self.last_active, budget)?;
         }
-        if closing && round.backlog == 0 {
-            let since = *self.closed_at.get_or_insert_with(|| {
+        if closing {
+            // counted from the start of the close, not from the last
+            // write: a backlog the peer never takes must not hold it
+            let since = *self.closing.get_or_insert_with(Instant::now);
+            if round.backlog == 0 && !self.shut {
                 t.shutdown_write();
-                Instant::now()
-            });
+                self.shut = true;
+            }
             deadline(since, CLOSE_LINGER)?;
         }
         if round.drained || self.max_stall == Duration::MAX {
@@ -214,3 +222,7 @@ fn serve_round<C: TcpServeConn, T: DatagramTransport>(
         drained: backlog < SEND_HIGH || backlog < prev_backlog,
     })
 }
+
+#[cfg(all(test, unix))]
+#[path = "tcp_conn_tests.rs"]
+mod tests;

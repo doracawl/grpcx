@@ -55,9 +55,10 @@ pub(crate) trait TcpServeConn {
         Ok(())
     }
 
-    /// The connection sent its last bytes (a WebSocket Close): once
+    /// The connection queued its last bytes (a WebSocket Close): once
     /// they are written the serve loop half-closes the socket and
-    /// reads until the peer closes too, or for a short time.
+    /// reads until the peer closes too; written or not, the
+    /// connection ends a short time after it started closing.
     fn closing(&self) -> bool {
         false
     }
