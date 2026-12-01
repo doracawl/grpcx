@@ -291,7 +291,13 @@ TCP link).
 ## gRPC over WebTransport
 
 The browser path (`@grpcx/web`). The session is a WebTransport
-session on path `/grpcx`. Each call is one client-initiated
+session on path `/grpcx`. The server announces WebTransport with
+both `SETTINGS_ENABLE_WEBTRANSPORT` (draft-02, `0x2b603742`, which
+Chrome uses) and `SETTINGS_WT_ENABLED` (`0x2c7cf000`), and the
+`reset_stream_at` QUIC transport parameter, which WebKit on macOS
+requires; it
+accepts `:protocol` `webtransport` and `webtransport-h3` and answers
+with the draft-02 response header. Each call is one client-initiated
 bidirectional stream, and the stream carries `grpcx/tcp-mux` records
 (`u32 BE length || mux-frame`) for exactly one mux stream, id 1. The
 frame grammar, header lists, gRPC mapping and trailers-only error
