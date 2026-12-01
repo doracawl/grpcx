@@ -91,7 +91,10 @@ fn a_capped_body_stops_the_sender_until_it_is_read() {
     let srv = srv.expect("request accepted");
     p.server.set_request_body_cap(&srv, 4096);
     assert!(p.server.peek_headers(&srv).is_some());
-    assert!(p.server.peek_headers(&srv).is_some(), "peek leaves the headers");
+    assert!(
+        p.server.peek_headers(&srv).is_some(),
+        "peek leaves the headers"
+    );
 
     let chunk = vec![7u8; 8192];
     let mut sent = 0usize;

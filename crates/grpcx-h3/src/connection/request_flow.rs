@@ -40,4 +40,9 @@ impl Connection {
         }
         st.received_headers.as_deref()
     }
+
+    /// `false` once `stream` was closed or reset.
+    pub fn request_exists(&self, stream: &RequestStream) -> bool {
+        self.requests.contains_key(&stream.sid.0)
+    }
 }
