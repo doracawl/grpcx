@@ -295,16 +295,31 @@ fn a_large_reserved_frame_is_skipped_as_it_arrives() {
 }
 
 /// A HEADERS frame (here trailers, the body still empty) declaring
-/// more than the body cap is refused from its header, before the
-/// server buffers it.
+/// more than the body cap resets its stream from its header, before
+/// the server buffers it; another request on the connection goes on.
 #[test]
-fn a_headers_frame_past_the_cap_is_refused() {
+fn a_headers_frame_past_the_cap_resets_its_stream() {
     let mut p = Pair::new();
     let (req, srv) = p.capped_request(4096);
     let mut bytes = frame_head(0x01, 1 << 20);
     bytes.extend(vec![0u8; 1 << 20]);
-    match p.write_raw(&req, &srv, &bytes) {
-        Err(e) => assert_eq!(e, grpcx_h3::Error::BadFrame),
-        Ok(held) => panic!("the server took the frame, holding up to {held} bytes"),
+    // the client writes what its window takes; the server refuses
+    // the frame from its header
+    let _ = p
+        .client
+        .write_stream_raw(req.stream_id(), &bytes, false)
+        .unwrap();
+    for _ in 0..32 {
+        p.cycle();
     }
+    assert!(!p.server.request_exists(&srv), "the server kept the stream");
+    assert!(!p.client.request_exists(&req), "the client saw no reset");
+    let (req2, srv2) = p.capped_request(4096);
+    p.client.write_data(&req2, b"still open").unwrap();
+    for _ in 0..16 {
+        p.cycle();
+    }
+    let mut got = Vec::new();
+    p.server.read_data(&srv2, &mut got).unwrap();
+    assert_eq!(got, b"still open");
 }

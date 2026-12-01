@@ -1,7 +1,8 @@
 //! Moving a request stream's bytes from QUIC into its state: DATA
 //! payload goes to the body as it arrives, frames of other types
 //! than HEADERS are skipped as they arrive, and HEADERS frames are
-//! decoded once whole.
+//! decoded once whole; one longer than the body cap resets its
+//! stream.
 
 use super::Connection;
 use crate::{Error, Frame, decode_frame};
@@ -10,6 +11,17 @@ use grpcx_quic::StreamId;
 
 /// Longest frame header: a type and a length varint.
 const MAX_FRAME_HEAD: usize = 16;
+
+/// `H3_EXCESSIVE_LOAD` (RFC 9114 §8.1).
+const H3_EXCESSIVE_LOAD: u64 = 0x107;
+
+enum Next {
+    Headers(Frame),
+    /// Nothing whole yet.
+    Wait,
+    /// A HEADERS frame longer than the body cap.
+    TooLarge,
+}
 
 impl Connection {
     /// Drain L4 bytes for one already-registered bidi `sid` into
@@ -23,12 +35,21 @@ impl Connection {
         // Deferred-drain cursor: draining `in_buf` once per frame
         // memmoved the whole tail every time; drain once on exit.
         let mut consumed: usize = 0;
-        while let Some(frame) = self.next_request_frame(sid, &mut consumed)? {
-            if let Frame::Headers {
-                encoded_field_section,
-            } = frame
-            {
-                self.on_request_headers(sid, encoded_field_section)?;
+        loop {
+            match self.next_request_frame(sid, &mut consumed)? {
+                Next::Headers(Frame::Headers {
+                    encoded_field_section,
+                }) => self.on_request_headers(sid, encoded_field_section)?,
+                Next::Headers(_) => {}
+                Next::Wait => break,
+                Next::TooLarge => {
+                    // this request only: the others on the
+                    // connection go on
+                    self.quic.cancel_stream(StreamId(sid), H3_EXCESSIVE_LOAD);
+                    self.requests.remove(&sid);
+                    self.incoming_requests.retain(|&s| s != sid);
+                    return Ok(());
+                }
             }
         }
         if consumed > 0 {
@@ -67,22 +88,19 @@ impl Connection {
     }
 
     /// Move DATA payload from `in_buf[*consumed..]` into the body,
-    /// drop the payload of frames other than HEADERS (unexpected or
-    /// reserved types, RFC 9114 §7.2.8 and §9), and return the next
-    /// whole HEADERS frame, if any. A HEADERS frame longer than the
-    /// body cap is a FRAME_ERROR.
-    fn next_request_frame(
-        &mut self,
-        sid: u64,
-        consumed: &mut usize,
-    ) -> Result<Option<Frame>, Error> {
+    /// ignore frames of every other type than HEADERS (reserved
+    /// types, and also types RFC 9114 §7.2 does not allow on a
+    /// request stream, which it makes `H3_FRAME_UNEXPECTED`; they
+    /// are not checked here) by dropping their payload as it
+    /// arrives, and return the next whole HEADERS frame, if any.
+    fn next_request_frame(&mut self, sid: u64, consumed: &mut usize) -> Result<Next, Error> {
         let st = self.requests.get_mut(&sid).expect("registered sid");
         loop {
             if st.payload_left > 0 {
                 let avail = st.in_buf.len() - *consumed;
                 let n = st.payload_left.min(avail as u64) as usize;
                 if n == 0 {
-                    return Ok(None);
+                    return Ok(Next::Wait);
                 }
                 if !st.skip_payload {
                     // split borrow: body and in_buf are disjoint fields
@@ -100,7 +118,7 @@ impl Connection {
                 crate::varint::read_varint(&mut cursor),
                 crate::varint::read_varint(&mut cursor),
             ) else {
-                return Ok(None);
+                return Ok(Next::Wait);
             };
             if ty != crate::frame::TYPE_HEADERS {
                 *consumed += before_len - cursor.len();
@@ -109,14 +127,14 @@ impl Connection {
                 continue;
             }
             if st.body_cap.is_some_and(|cap| len > cap as u64) {
-                return Err(Error::BadFrame);
+                return Ok(Next::TooLarge);
             }
             let mut cursor: &[u8] = &st.in_buf[*consumed..];
             let Ok(f) = decode_frame(&mut cursor) else {
-                return Ok(None);
+                return Ok(Next::Wait);
             };
             *consumed += before_len - cursor.len();
-            return Ok(Some(f));
+            return Ok(Next::Headers(f));
         }
     }
 

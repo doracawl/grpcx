@@ -11,8 +11,10 @@ impl Connection {
     /// Stop taking bytes from QUIC for `stream` while `cap` or
     /// more body bytes wait for [`read_data`](Self::read_data).
     /// The unread bytes then hold the stream's receive credit, so
-    /// a peer that keeps sending is stopped by flow control. Off
-    /// (unbounded) by default.
+    /// a peer that keeps sending is stopped by flow control. A
+    /// HEADERS frame declaring more than `cap` resets the stream
+    /// (`H3_EXCESSIVE_LOAD`) before it is buffered; the connection's
+    /// other requests go on. Off (unbounded) by default.
     pub fn set_request_body_cap(&mut self, stream: &RequestStream, cap: usize) {
         if let Some(st) = self.requests.get_mut(&stream.sid.0) {
             st.body_cap = Some(cap);
@@ -42,7 +44,8 @@ impl Connection {
     }
 
     /// Bytes of `stream` taken from QUIC but not parsed yet: a
-    /// frame header, or a HEADERS frame still arriving.
+    /// frame header, or a HEADERS frame still arriving (tests).
+    #[doc(hidden)]
     pub fn unparsed_request_bytes(&self, stream: &RequestStream) -> usize {
         self.requests
             .get(&stream.sid.0)
