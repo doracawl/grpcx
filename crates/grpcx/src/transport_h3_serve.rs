@@ -22,19 +22,15 @@ pub(crate) async fn drive_h3_conn(
 ) {
     use core::sync::atomic::Ordering;
     let mut idle = 0u32;
-    // Passive idle GC (0.25) — see drive_tcp_conn.
+    // Passive idle GC — see drive_tcp_conn: checked after the
+    // drain and refreshed by a served call.
     let max_idle = server.max_connection_idle();
-    let mut last_inbound = std::time::Instant::now();
+    let mut last_active = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        if let Some(budget) = max_idle
-            && last_inbound.elapsed() > budget
-        {
-            return; // reaped — router removes the inbox on Closed
-        }
         let mut progressed = false;
         while let Ok(dg) = rx.try_recv() {
             progressed = true;
-            last_inbound = std::time::Instant::now();
+            last_active = std::time::Instant::now();
             let Ok(outs) = conn.pump(Some(&dg)) else {
                 return;
             };
@@ -45,8 +41,13 @@ pub(crate) async fn drive_h3_conn(
                 let _ = sock.send_to(&out, peer);
             }
         }
-        if conn.dispatch(&server).is_err() {
-            return;
+        match conn.dispatch(&server) {
+            Ok(0) => {}
+            Ok(_) => last_active = std::time::Instant::now(),
+            Err(_) => return,
+        }
+        if max_idle.is_some_and(|budget| last_active.elapsed() > budget) {
+            return; // reaped — router removes the inbox on Closed
         }
         let Ok(outs) = conn.pump(None) else {
             return;
@@ -65,7 +66,7 @@ pub(crate) async fn drive_h3_conn(
             // (PTO / keepalive / deadlines run off pump(None)).
             match grpcx_rt::timeout(conn.park_hint(), rx.recv()).await {
                 Ok(Some(dg)) => {
-                    last_inbound = std::time::Instant::now();
+                    last_active = std::time::Instant::now();
                     let Ok(outs) = conn.pump(Some(&dg)) else {
                         return;
                     };

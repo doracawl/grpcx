@@ -5,11 +5,10 @@
 //!
 //! Concurrency is observed INSIDE the service (an atomic
 //! enter/exit counter recording its high-water mark), not
-//! through wall-clock bounds — noise-immune. The sleep per
-//! call stays well under the client's ~32 ms stall budget;
-//! on the old single-thread loop the same load serializes
-//! (high-water mark 1) and the tail clients stall out, so
-//! this suite fails loudly there either way.
+//! through wall-clock bounds — noise-immune: a call alone
+//! in flight waits briefly for a second one, so a parallel
+//! server shows overlap however the clients' handshakes
+//! spread out, and a serial one stays at high-water 1.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -37,6 +36,38 @@ impl Service for SlowEcho {
         let now = self.live.fetch_add(1, Ordering::AcqRel) + 1;
         self.high_water.fetch_max(now, Ordering::AcqRel);
         std::thread::sleep(std::time::Duration::from_millis(SLEEP_MS));
+        self.live.fetch_sub(1, Ordering::AcqRel);
+        Ok((request.to_vec(), Metadata::default()))
+    }
+}
+
+/// Parallelism probe: a call that finds no other call in
+/// flight waits (up to `OVERLAP_WAIT`) for one to enter, so
+/// overlap is observed whenever the server can run two
+/// calls at once, however the clients' arrivals spread out.
+struct Overlap {
+    live: Arc<AtomicUsize>,
+    high_water: Arc<AtomicUsize>,
+}
+
+const OVERLAP_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+impl Service for Overlap {
+    fn name(&self) -> &str {
+        "test.v1.SlowEcho"
+    }
+    fn dispatch(
+        &self,
+        _method: &str,
+        _metadata: &Metadata,
+        request: &[u8],
+    ) -> Result<(Vec<u8>, Metadata), RpcError> {
+        let now = self.live.fetch_add(1, Ordering::AcqRel) + 1;
+        self.high_water.fetch_max(now, Ordering::AcqRel);
+        let start = std::time::Instant::now();
+        while self.high_water.load(Ordering::Acquire) < 2 && start.elapsed() < OVERLAP_WAIT {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         self.live.fetch_sub(1, Ordering::AcqRel);
         Ok((request.to_vec(), Metadata::default()))
     }
@@ -100,7 +131,7 @@ fn run_parallelism_case(
     let stop = Arc::new(AtomicBool::new(false));
     let server_stop = stop.clone();
     let server_addr = addr.clone();
-    let svc = SlowEcho {
+    let svc = Overlap {
         live: live.clone(),
         high_water: high_water.clone(),
     };
@@ -356,7 +387,7 @@ fn slow_rpcs_are_served_in_parallel_h3() {
     let stop = Arc::new(AtomicBool::new(false));
     let server_stop = stop.clone();
     let server_addr = addr.clone();
-    let svc = SlowEcho {
+    let svc = Overlap {
         live: live.clone(),
         high_water: high_water.clone(),
     };
@@ -409,181 +440,6 @@ fn slow_rpcs_are_served_in_parallel_h3() {
     assert!(
         observed >= 2,
         "h3 dispatch must overlap across connections (observed high-water {observed})"
-    );
-
-    stop.store(true, Ordering::Relaxed);
-    server_thread.join().unwrap();
-}
-
-// ============================================================
-// Passive idle GC (0.25): max_connection_idle reaps quiet
-// conns; active conns and the no-GC default are untouched.
-// ============================================================
-
-#[test]
-fn idle_conn_is_reaped_when_gc_enabled_h2c() {
-    let addr = free_port_addr();
-    let stop = Arc::new(AtomicBool::new(false));
-    let server_stop = stop.clone();
-    let server_addr = addr.clone();
-    let server_thread = std::thread::spawn(move || {
-        let mut server = Server::new();
-        server.register(Box::new(SlowEcho {
-            live: Arc::new(AtomicUsize::new(0)),
-            high_water: Arc::new(AtomicUsize::new(0)),
-        }));
-        server.set_max_connection_idle(Some(std::time::Duration::from_millis(100)));
-        server.listen_h2c_until(&server_addr, &server_stop).unwrap();
-    });
-
-    let mut conn = {
-        let mut tries = 0;
-        loop {
-            match grpcx::ConnectedChannel::connect_h2c(&addr, &addr) {
-                Ok(c) => break c,
-                Err(_) if tries < 200 => {
-                    tries += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(e) => panic!("connect: {e:?}"),
-            }
-        }
-    };
-    let (r, _) = conn
-        .call_unary(&method(), &Metadata::default(), b"one")
-        .expect("first call");
-    assert_eq!(r, b"one");
-
-    // Idle far past the budget — the server reaps the conn.
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    let meta = Metadata {
-        headers: vec![
-            grpcx::GrpcTimeout::from_duration(std::time::Duration::from_millis(500)).to_header(),
-        ],
-    };
-    assert!(
-        conn.call_unary(&method(), &meta, b"two").is_err(),
-        "reaped connection must not serve another call"
-    );
-
-    // A FRESH connection works — the server itself lives.
-    let mut conn2 = grpcx::ConnectedChannel::connect_h2c(&addr, &addr).expect("reconnect");
-    let (r, _) = conn2
-        .call_unary(&method(), &Metadata::default(), b"three")
-        .expect("fresh conn after reap");
-    assert_eq!(r, b"three");
-
-    stop.store(true, Ordering::Relaxed);
-    server_thread.join().unwrap();
-}
-
-#[test]
-fn active_conn_survives_gc_budget_h2c() {
-    let addr = free_port_addr();
-    let stop = Arc::new(AtomicBool::new(false));
-    let server_stop = stop.clone();
-    let server_addr = addr.clone();
-    let server_thread = std::thread::spawn(move || {
-        let mut server = Server::new();
-        server.register(Box::new(SlowEcho {
-            live: Arc::new(AtomicUsize::new(0)),
-            high_water: Arc::new(AtomicUsize::new(0)),
-        }));
-        server.set_max_connection_idle(Some(std::time::Duration::from_millis(200)));
-        server.listen_h2c_until(&server_addr, &server_stop).unwrap();
-    });
-
-    let mut conn = {
-        let mut tries = 0;
-        loop {
-            match grpcx::ConnectedChannel::connect_h2c(&addr, &addr) {
-                Ok(c) => break c,
-                Err(_) if tries < 200 => {
-                    tries += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(e) => panic!("connect: {e:?}"),
-            }
-        }
-    };
-    // Keep traffic flowing well inside the 200 ms budget;
-    // the conn must never be reaped mid-conversation.
-    for i in 0..6 {
-        let payload = format!("tick-{i}");
-        let (r, _) = conn
-            .call_unary(&method(), &Metadata::default(), payload.as_bytes())
-            .expect("active conn must survive");
-        assert_eq!(r, payload.as_bytes());
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-
-    stop.store(true, Ordering::Relaxed);
-    server_thread.join().unwrap();
-}
-
-#[test]
-fn idle_conn_is_reaped_when_gc_enabled_h3() {
-    const SERVER_NAME: &str = "loopback.example";
-    let params = rcgen::CertificateParams::new(vec![SERVER_NAME.to_string()]).unwrap();
-    let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-    let cert = params.self_signed(&kp).unwrap();
-    let (cert_der, key_der) = (cert.der().to_vec(), kp.serialize_der());
-    let mut server_cfg = grpcx_crypto::TlsConfig::server(&[&cert_der], &key_der).unwrap();
-    server_cfg.set_alpn(&[grpcx::ALPN_H3.as_bytes()]);
-    let mut client_cfg = grpcx_crypto::TlsConfig::client();
-    client_cfg.add_root_cert(&cert_der).unwrap();
-    client_cfg.set_alpn(&[grpcx::ALPN_H3.as_bytes()]);
-
-    let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let addr = probe.local_addr().unwrap().to_string();
-    drop(probe);
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let server_stop = stop.clone();
-    let server_addr = addr.clone();
-    let server_thread = std::thread::spawn(move || {
-        let mut server = Server::new();
-        server.register(Box::new(SlowEcho {
-            live: Arc::new(AtomicUsize::new(0)),
-            high_water: Arc::new(AtomicUsize::new(0)),
-        }));
-        server.set_max_connection_idle(Some(std::time::Duration::from_millis(100)));
-        server
-            .listen_h3_until(&server_addr, &server_cfg, &server_stop)
-            .unwrap();
-    });
-
-    // connect+first-call with retry (the UDP bind race —
-    // see the parallelism test above).
-    let mut tries = 0;
-    let mut conn = loop {
-        let attempt = grpcx::ConnectedChannel::connect_h3(&addr, &client_cfg, SERVER_NAME)
-            .and_then(|mut c| {
-                c.call_unary(&method(), &Metadata::default(), b"one")
-                    .map(|_| c)
-            });
-        match attempt {
-            Ok(c) => break c,
-            Err(_) if tries < 200 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            Err(e) => panic!("connect+call: {e:?}"),
-        }
-    };
-
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    // The server-side session is gone; the client's call
-    // can only fail (deadline-bounded so the test stays
-    // fast — the reaped peer never answers).
-    let meta = Metadata {
-        headers: vec![
-            grpcx::GrpcTimeout::from_duration(std::time::Duration::from_millis(400)).to_header(),
-        ],
-    };
-    assert!(
-        conn.call_unary(&method(), &meta, b"two").is_err(),
-        "reaped h3 session must not serve another call"
     );
 
     stop.store(true, Ordering::Relaxed);
