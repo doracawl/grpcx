@@ -56,6 +56,13 @@ pub mod __fuzz_helpers;
 mod alpn;
 mod framing;
 mod headers;
+#[cfg(any(
+    feature = "transport-h3",
+    feature = "transport-h2",
+    feature = "transport-tcp-mux",
+    feature = "transport-ws-mux"
+))]
+mod live_tasks;
 #[cfg(any(feature = "transport-ws-mux", feature = "transport-tcp-mux"))]
 mod mux;
 #[cfg(feature = "transport-h3")]

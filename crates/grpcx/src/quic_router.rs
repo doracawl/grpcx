@@ -124,7 +124,7 @@ where
     let rt = grpcx_rt::Runtime::new(workers)
         .map_err(|_| RpcError::Transport("rt: runtime init failed"))?;
     let task_stop = Arc::new(AtomicBool::new(false));
-    let live = Arc::new(AtomicUsize::new(0));
+    let live = Arc::new(crate::live_tasks::LiveTasks::default());
     let ended: Arc<Mutex<Vec<u64>>> = Arc::default();
     let mut table = Table::default();
     let mut buf = vec![0u8; 65535];
@@ -182,11 +182,11 @@ where
             let _ = tx.try_send(dg.to_vec());
             let id = table.insert([key, cid], tx);
             let (live, ended) = (Arc::clone(&live), Arc::clone(&ended));
-            live.fetch_add(1, Ordering::AcqRel);
+            live.enter();
             rt.spawn(async move {
                 fut.await;
                 ended.lock().expect("ended list").push(id);
-                live.fetch_sub(1, Ordering::AcqRel);
+                live.exit();
             });
         }
         stats.conns.store(table.conns, Ordering::Relaxed);
@@ -221,10 +221,7 @@ where
     // disconnect, then give them a bounded grace period.
     task_stop.store(true, Ordering::Relaxed);
     drop(table);
-    let deadline = std::time::Instant::now() + core::time::Duration::from_secs(2);
-    while live.load(Ordering::Acquire) > 0 && std::time::Instant::now() < deadline {
-        std::thread::yield_now();
-    }
+    live.wait_idle(core::time::Duration::from_secs(2));
     Ok(())
 }
 

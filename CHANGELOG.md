@@ -33,8 +33,11 @@ pipelines or the v2 wire pipelines transparently.
   the `grpcx-mux-window` WebSocket subprotocol (see SPEC.md). Clients
   that do not offer it (the `@grpcx/web` WebSocket transport, older
   grpcx clients) keep the previous behaviour.
-- `grpcx-rt`: `Notify` (single-waiter wake with a stored permit) and
-  `race`.
+- `grpcx-rt`: `Notify` (single-waiter wake with a stored permit),
+  `race`, and `ready(fd, interest)` (readiness for writing as well as
+  reading; `Interest` is re-exported).
+- `DatagramTransport::send_queued` / `flush`: queue bytes the socket
+  does not take now instead of waiting (TCP and TLS implement them).
 - `grpcx-h3`: `set_request_body_cap`, `request_send_capacity`,
   `raw_send_capacity`, `peek_headers`, `request_exists`.
 - `Server::connection_wakeups`; example `stream_soak`.
@@ -45,6 +48,23 @@ pipelines or the v2 wire pipelines transparently.
   or spin with yields: they park until traffic, a streaming call's wake,
   a QUIC timer or the idle-reaping deadline, and shutdown wakes them.
   An idle connection with liveness off costs no wakeups.
+- The listeners still wake on a timer, because the caller's stop flag
+  cannot wake them: an idle TCP listener (h2c, tcp-mux, ws-mux) parks
+  for 100 ms at a time (it parked for 500 µs, about 2000 wakes a
+  second), and the QUIC router (h3, WebTransport) for 100 ms. Stopping
+  a server is seen within that time; it then waits up to 2 s for its
+  connection tasks to end without spinning.
+- `TcpTransport` writes never spin: a full socket's bytes stay queued.
+  A server connection parks until the socket is writable and, past
+  1 MiB queued, stops reading and producing for that peer until it
+  drains; a blocking `send` parks in the kernel and fails after 30 s
+  without progress (it retried with yields, up to four million times,
+  inside a runtime worker).
+- ws-mux limits: a server keeps state only for streams a `HEADERS`
+  opened, at most 1024 streams and calls per link; the unread request
+  bytes of a link's calls are capped at 16 MiB together, and a plain
+  service on a windowed link collects at most 4 MiB of requests per
+  call (`RESOURCE_EXHAUSTED` past either).
 
 ### Added (WebTransport)
 - `transport-wt` feature (default): `serve_wt_until(addr, tls, path,

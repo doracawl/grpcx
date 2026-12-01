@@ -8,18 +8,19 @@
 // deadline does not wake at all. Stopping the server notifies
 // every task.
 
-use super::{DatagramTransport, TcpTransport};
 #[cfg(any(
     target_os = "linux",
     target_os = "macos",
     target_os = "ios",
     target_os = "freebsd"
 ))]
-use super::{FdParker, PARK_SLICE};
+use super::FdParker;
+use super::{DatagramTransport, TcpTransport};
 use crate::RpcError;
+use crate::live_tasks::LiveTasks;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use grpcx_io::Interest;
 use grpcx_rt::Notify;
@@ -156,6 +157,15 @@ fn serve_round<C: TcpServeConn, T: DatagramTransport>(
     })
 }
 
+/// Longest the listener parks with no connection attempt: it
+/// bounds only how soon a stop flag is seen (the flag cannot wake
+/// it), so an idle listener wakes ten times a second.
+const LISTEN_PARK: Duration = Duration::from_millis(100);
+
+/// Listener parks, all serve loops (tests).
+#[cfg(test)]
+pub(crate) static LISTEN_PARKS: AtomicU64 = AtomicU64::new(0);
+
 /// What every connection task gets from the accept loop.
 struct TaskCtx {
     stop: Arc<AtomicBool>,
@@ -199,7 +209,7 @@ where
     // Tasks can't borrow the caller's `stop` (`spawn` needs
     // 'static) — they watch this owned mirror instead.
     let task_stop = Arc::new(AtomicBool::new(false));
-    let live = Arc::new(AtomicUsize::new(0));
+    let live = Arc::new(LiveTasks::default());
     let mut wakes: Vec<Weak<Notify>> = Vec::new();
     #[cfg(any(
         target_os = "linux",
@@ -227,10 +237,10 @@ where
                 };
                 let server = server.clone();
                 let live = Arc::clone(&live);
-                live.fetch_add(1, Ordering::AcqRel);
+                live.enter();
                 rt.spawn(async move {
                     drive_tcp_conn(t, conn, fd, server, task).await;
-                    live.fetch_sub(1, Ordering::AcqRel);
+                    live.exit();
                 });
                 // Re-poll immediately — accepts arrive in bursts.
                 continue;
@@ -255,7 +265,9 @@ where
                 parker = Some(FdParker::new(listener.as_raw_fd())?);
             }
             if let Some(p) = parker.as_mut() {
-                p.park(PARK_SLICE)?;
+                p.park(LISTEN_PARK)?;
+                #[cfg(test)]
+                LISTEN_PARKS.fetch_add(1, Ordering::Relaxed);
             }
         }
         #[cfg(not(any(
@@ -272,15 +284,37 @@ where
     // Runtime joins its workers either way.
     task_stop.store(true, Ordering::Relaxed);
     notify_all(&wakes);
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while live.load(Ordering::Acquire) > 0 && std::time::Instant::now() < deadline {
-        std::thread::yield_now();
-    }
+    live.wait_idle(Duration::from_secs(2));
     Ok(())
 }
 
 fn notify_all(wakes: &[Weak<Notify>]) {
     for w in wakes.iter().filter_map(Weak::upgrade) {
         w.notify();
+    }
+}
+
+#[cfg(all(test, feature = "transport-ws-mux"))]
+mod tests {
+    use super::*;
+
+    /// An idle listener parks for the stop-flag slice, not in a
+    /// tight loop.
+    #[test]
+    fn idle_listener_wakes_rarely() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let s2 = Arc::clone(&stop);
+        let t = std::thread::spawn(move || {
+            serve_tcp_until(&crate::Server::new(), "127.0.0.1:0", &s2, |s| {
+                s.accept_ws_mux()
+            })
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let p0 = LISTEN_PARKS.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_secs(1));
+        let parks = LISTEN_PARKS.load(Ordering::Relaxed) - p0;
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap().unwrap();
+        assert!(parks <= 15, "{parks} listener wakes in 1 s");
     }
 }
