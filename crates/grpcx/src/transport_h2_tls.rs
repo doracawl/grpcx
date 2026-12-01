@@ -37,6 +37,9 @@ pub struct TlsTransport {
     /// tail (a peer can pipeline app data right behind
     /// its Finished) — drained ahead of fresh reads.
     inbox: Vec<u8>,
+    /// Server side: driven by a runtime task, so the handshake
+    /// queues its bytes instead of waiting for socket room.
+    queued: bool,
 }
 
 impl TlsTransport {
@@ -51,6 +54,7 @@ impl TlsTransport {
             state: TlsState::HandshakingClient(hs),
             pending_out: Vec::new(),
             inbox: Vec::new(),
+            queued: false,
         })
     }
 
@@ -66,6 +70,7 @@ impl TlsTransport {
             state: TlsState::HandshakingServer(hs),
             pending_out: Vec::new(),
             inbox: Vec::new(),
+            queued: true,
         })
     }
 
@@ -86,7 +91,9 @@ impl TlsTransport {
                 TlsState::HandshakingServer(hs) => (hs.take_handshake_bytes(), hs.is_complete()),
                 _ => return Ok(()),
             };
-            if !out.is_empty() {
+            if !out.is_empty() && self.queued {
+                self.tcp.send_queued(&out)?;
+            } else if !out.is_empty() {
                 self.tcp.send(&out)?;
             }
             if complete {
@@ -109,8 +116,12 @@ impl TlsTransport {
                 // Flush app data queued during the
                 // handshake.
                 if !self.pending_out.is_empty() {
-                    let queued = core::mem::take(&mut self.pending_out);
-                    self.send(&queued)?;
+                    let pending = core::mem::take(&mut self.pending_out);
+                    if self.queued {
+                        self.send_queued(&pending)?;
+                    } else {
+                        self.send(&pending)?;
+                    }
                 }
                 return Ok(());
             }
@@ -252,5 +263,80 @@ impl Server {
     pub fn listen_h2(&self, addr: &str, tls: &TlsConfig) -> Result<(), RpcError> {
         let stop = core::sync::atomic::AtomicBool::new(false);
         self.listen_h2_until(addr, tls, &stop)
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
+
+    #[cfg(target_os = "linux")]
+    const SOCKET: (i32, i32) = (1, 7);
+    #[cfg(target_os = "macos")]
+    const SOCKET: (i32, i32) = (0xffff, 0x1001);
+
+    unsafe extern "C" {
+        fn setsockopt(
+            fd: i32,
+            level: i32,
+            name: i32,
+            val: *const core::ffi::c_void,
+            len: u32,
+        ) -> i32;
+    }
+
+    fn small_send_buffer(s: &std::net::TcpStream) {
+        let bytes: i32 = 4096;
+        // SAFETY: a pointer to a live i32 and its size
+        let r = unsafe {
+            setsockopt(
+                s.as_raw_fd(),
+                SOCKET.0,
+                SOCKET.1,
+                core::ptr::from_ref(&bytes).cast(),
+                4,
+            )
+        };
+        assert_eq!(r, 0);
+    }
+
+    /// A server handshake whose flight the client does not read
+    /// queues what the socket refuses and returns, instead of
+    /// waiting for room inside the runtime worker driving it.
+    #[test]
+    fn a_server_handshake_never_waits_for_socket_room() {
+        let params = rcgen::CertificateParams::new(vec!["loopback.example".into()]).unwrap();
+        let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        let cert = params.self_signed(&kp).unwrap();
+        let der = cert.der().to_vec();
+        // a chain far larger than both socket buffers
+        let chain: Vec<&[u8]> = (0..4096).map(|_| der.as_slice()).collect();
+        let server_cfg = TlsConfig::server(&chain, &kp.serialize_der()).unwrap();
+        let client_cfg = TlsConfig::client();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (accepted, _) = listener.accept().unwrap();
+        small_send_buffer(&accepted);
+        let mut server = TlsTransport::accept_stream(accepted, &server_cfg).unwrap();
+        let mut hs = ClientHandshake::new(&client_cfg, "loopback.example").unwrap();
+        client.write_all(&hs.take_handshake_bytes()).unwrap();
+
+        let t0 = Instant::now();
+        let mut backlog = 0;
+        while backlog == 0 && t0.elapsed() < Duration::from_secs(2) {
+            assert_eq!(server.recv().unwrap(), None);
+            backlog = server.flush().unwrap();
+        }
+        let took = t0.elapsed();
+        assert!(backlog > 0, "the flight fit the socket buffers");
+        assert!(
+            took < Duration::from_secs(2),
+            "the handshake waited {took:?}"
+        );
+        drop(client);
     }
 }
