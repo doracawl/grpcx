@@ -188,13 +188,29 @@ fn step_out(conn: &mut H3Connection, c: &mut H3Call) -> Result<bool, RpcError> {
         return Ok(false);
     }
     let room = conn.request_send_capacity(&c.rs);
-    let (bytes, end) = c.shared.take_out(room);
-    if bytes.is_empty() && end.is_none() {
-        return Ok(false);
+    let rs = c.rs;
+    let mut headers_sent = c.headers_sent;
+    let mut failed = None;
+    let (n, end) = c.shared.take_out_with(room, |chunk| {
+        if failed.is_some() {
+            return;
+        }
+        let r = if headers_sent {
+            Ok(())
+        } else {
+            headers_sent = true;
+            conn.write_headers(&rs, &to_h3_headers(&encode_response_headers()))
+        };
+        if let Err(e) = r.and_then(|()| conn.write_data(&rs, chunk).map(|_| ())) {
+            failed = Some(e);
+        }
+    });
+    c.headers_sent = headers_sent;
+    if let Some(e) = failed {
+        return Err(map_h3(e));
     }
-    if !bytes.is_empty() {
-        send_headers_once(conn, c)?;
-        conn.write_data(&c.rs, &bytes).map_err(map_h3)?;
+    if n == 0 && end.is_none() {
+        return Ok(false);
     }
     match end {
         None => {}
@@ -219,15 +235,6 @@ fn step_out(conn: &mut H3Connection, c: &mut H3Call) -> Result<bool, RpcError> {
         }
     }
     Ok(true)
-}
-
-fn send_headers_once(conn: &mut H3Connection, c: &mut H3Call) -> Result<(), RpcError> {
-    if !c.headers_sent {
-        conn.write_headers(&c.rs, &to_h3_headers(&encode_response_headers()))
-            .map_err(map_h3)?;
-        c.headers_sent = true;
-    }
-    Ok(())
 }
 
 /// Fail every call: the connection is gone.

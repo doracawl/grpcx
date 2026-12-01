@@ -188,21 +188,34 @@ impl Shared {
     /// once the queue is empty (handed out once).
     pub(crate) fn take_out(&self, max: usize) -> (Vec<u8>, Option<OutEnd>) {
         let mut out = Vec::new();
+        let (_, end) = self.take_out_with(max, |chunk| out.extend_from_slice(chunk));
+        (out, end)
+    }
+
+    /// [`take_out`](Self::take_out) handing each queued piece to
+    /// `sink` in place; returns how many bytes it took.
+    pub(crate) fn take_out_with(
+        &self,
+        max: usize,
+        mut sink: impl FnMut(&[u8]),
+    ) -> (usize, Option<OutEnd>) {
+        let mut taken = 0;
         let (end, waker) = {
             let mut st = self.lock();
             let was_full = st.out_bytes >= OUT_CAP;
-            while out.len() < max {
+            while taken < max {
                 let from = st.out_front;
                 let Some(front) = st.out.front() else { break };
-                let take = (front.len() - from).min(max - out.len());
-                out.extend_from_slice(&front[from..from + take]);
+                let take = (front.len() - from).min(max - taken);
+                sink(&front[from..from + take]);
+                taken += take;
                 let done = from + take == front.len();
                 st.out_front = if done { 0 } else { from + take };
                 if done {
                     st.out.pop_front();
                 }
             }
-            st.out_bytes -= out.len();
+            st.out_bytes -= taken;
             let end = if st.out.is_empty() && !st.out_end_taken {
                 st.out_end_taken = st.out_end.is_some();
                 st.out_end.clone()
@@ -219,7 +232,7 @@ impl Shared {
         if let Some(w) = waker {
             w.wake();
         }
-        (out, end)
+        (taken, end)
     }
 
     /// Queued outbound bytes or an end marker not yet taken.
