@@ -166,6 +166,7 @@ standard RFC 6455 upgrade handshake on path
 | `0x04` | PING | opaque, echoed back (liveness, 0.17) |
 | `0x05` | PONG | the PING payload (liveness, 0.17) |
 | `0x06` | RST | empty (eager cancel, 0.22) |
+| `0x07` | WINDOW | credit increment, u32 BE (windowed links only, below) |
 
 Flag bit `0x80` = **END_STREAM** (this frame closes the
 sender's direction of the stream, like HTTP/2's flag).
@@ -180,7 +181,59 @@ request never reaches the handler.
 
 Stream IDs: odd = client-initiated, starting at 1,
 ascending; even reserved for server-initiated streams
-(unused at v1.0 — no push). Stream 0 is reserved.
+(unused at v1.0 — no push). Stream 0 is reserved for the
+link-level `PING` / `PONG`; a `HEADERS` on it is a protocol
+violation that closes the link.
+
+### Per-stream windows
+
+A client may offer the WebSocket subprotocol `grpcx-mux-window`
+in the upgrade request; a server that echoes it in the 101 runs
+per-stream flow control on the link, in both directions:
+
+- each direction of each stream starts with 262 144 bytes of
+  credit; only `DATA` payload bytes count (`HEADERS`, `TRAILERS`
+  and an empty END_STREAM `DATA` are free)
+- `WINDOW` on a stream id adds its u32 increment to the credit of
+  the receiver's opposite direction; the receiver of `DATA`
+  grants credit as its application consumes messages (in steps of
+  half a window, or at once when a single message is larger)
+- a sender never sends `DATA` beyond its credit; a receiver that
+  gets more closes the link as a protocol violation
+- `WINDOW` for an unknown or finished stream is ignored
+
+Without the subprotocol neither side sends `WINDOW`; a stalled
+reader then holds back nothing but its own buffers, and an
+implementation bounds what it holds on its own. grpcx holds at
+most 16 MiB of unread request bytes for all streams of one link
+together, request bodies waiting for their call included, and at
+most 4 MiB + 5 bytes in one waiting body (a plain, non-streaming
+call's whole request body, message prefixes included, waits there
+until its END, so one 4 MiB message with its prefix fits); a
+stream whose data would pass either ends with
+`RESOURCE_EXHAUSTED` (and an `RST` once its call started). On a
+windowed link a plain call collects at most 4 MiB of request
+messages, and the plain calls of one link at most 16 MiB
+together.
+
+A server keeps state only for streams a `HEADERS` opened, at most
+1024 at a time (a `HEADERS` past that is answered with `RST`).
+Since ids ascend, a frame for an id at or below the highest one
+opened that has no state belongs to a stream that ended: a
+`HEADERS` there is answered with `RST`, other frames are dropped.
+On a windowed link, `DATA` or `TRAILERS` for an id above it (a
+stream that never opened) is a protocol violation.
+
+A grpcx server takes WebSocket messages (one mux frame each) of at
+most 4 MiB + 16 bytes, in one frame or in fragments; a frame
+header that declares more, or fragments that add up to more,
+close the link with code 1009 before the bytes are buffered. The
+Close is the last frame the server sends. Once it is written the
+server half-closes the connection (over TLS after a
+`close_notify`), and it reads and drops the peer's bytes until the
+peer closes, so unread data does not turn the close into a reset.
+The connection ends at most 1 s after the Close was queued, whether
+or not the peer has read it.
 
 ### Header-list serialization
 
@@ -254,6 +307,8 @@ shape are those of `grpcx/ws-mux`.
 - no PING / PONG: QUIC carries liveness
 - flow control is the QUIC stream's own: a reader that stops reading
   stops the sender of that call only
+- a call to a streaming service exchanges messages while both sides
+  are open: replies may arrive before the request ended
 
 ## Out-of-scope at v1.0
 

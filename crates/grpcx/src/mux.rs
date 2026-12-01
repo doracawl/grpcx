@@ -17,6 +17,10 @@ use alloc::collections::BTreeMap;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
+#[path = "mux_liveness.rs"]
+mod liveness;
+pub(crate) use liveness::LinkLiveness;
+
 // ============================================================
 // Mux frame codec (SPEC.md § grpcx/ws-mux frame grammar,
 // shared verbatim by § grpcx/tcp-mux).
@@ -40,6 +44,13 @@ pub const MUX_PONG: u8 = 0x05;
 /// drops per-sid state and stops producing for it. Empty
 /// payload.
 pub const MUX_RST: u8 = 0x06;
+/// Mux frame type: flow-control credit for a stream (`u32`
+/// big-endian byte increment), only on links that agreed on
+/// windows in the upgrade (subprotocol [`WS_MUX_WINDOW_PROTOCOL`]).
+pub const MUX_WINDOW: u8 = 0x07;
+/// The WebSocket subprotocol a ws-mux client offers, and the
+/// server echoes, to run per-stream windows on the link.
+pub const WS_MUX_WINDOW_PROTOCOL: &str = "grpcx-mux-window";
 /// Flag bit: this frame ends the sender's direction.
 pub const MUX_END_STREAM: u8 = 0x80;
 
@@ -78,7 +89,10 @@ pub fn decode_mux_frame(msg: &[u8]) -> Result<(u32, u8, bool, &[u8]), RpcError> 
     if sid == 0 {
         return Err(RpcError::Codec("mux: stream id 0 is reserved"));
     }
-    if !matches!(ty, MUX_HEADERS | MUX_DATA | MUX_TRAILERS | MUX_RST) {
+    if !matches!(
+        ty,
+        MUX_HEADERS | MUX_DATA | MUX_TRAILERS | MUX_RST | MUX_WINDOW
+    ) {
         return Err(RpcError::Codec("mux: unknown frame type"));
     }
     Ok((sid, ty, end, &msg[5..]))
@@ -162,6 +176,10 @@ pub(crate) fn route_mux_frame(
     if ty == MUX_PONG {
         return Ok(None);
     }
+    if ty == MUX_WINDOW {
+        // credit only matters to streaming calls on a windowed link
+        return Ok(None);
+    }
     if ty == MUX_RST {
         // Peer abandoned the call: drop the state; the
         // serve loop's reply paths skip sids with no
@@ -196,91 +214,6 @@ pub(crate) fn route_mux_frame(
         st.end_seen = true;
     }
     Ok(None)
-}
-
-// ============================================================
-// Link liveness (0.17) — the shared mux-shell atom.
-// ============================================================
-
-/// Per-connection liveness state for the mux transports
-/// (tcp-mux / ws-mux — both are L10-resident, so wall
-/// clock is used directly). Same semantics as the L4/h2
-/// atoms: any inbound bytes prove the link; quiet past the
-/// keepalive interval sends a [`MUX_PING`]; no inbound
-/// past the idle timeout is death.
-pub(crate) struct LinkLiveness {
-    keepalive: core::time::Duration,
-    idle_timeout: core::time::Duration,
-    started: Option<std::time::Instant>,
-    last_inbound: Option<std::time::Instant>,
-    last_ping: Option<std::time::Instant>,
-    /// Previous check time (gap forgiveness — see `check`).
-    last_check: Option<std::time::Instant>,
-}
-
-impl LinkLiveness {
-    pub(crate) fn new() -> Self {
-        LinkLiveness {
-            keepalive: core::time::Duration::from_micros(2_500_000),
-            idle_timeout: core::time::Duration::from_micros(10_000_000),
-            started: None,
-            last_inbound: None,
-            last_ping: None,
-            last_check: None,
-        }
-    }
-
-    pub(crate) fn configure(
-        &mut self,
-        keepalive: core::time::Duration,
-        idle_timeout: core::time::Duration,
-    ) {
-        self.keepalive = keepalive;
-        self.idle_timeout = idle_timeout;
-    }
-
-    /// Inbound bytes observed — the liveness proof.
-    pub(crate) fn on_inbound(&mut self) {
-        self.last_inbound = Some(std::time::Instant::now());
-    }
-
-    /// Per-pump check. `Err` = the link is dead;
-    /// `Ok(true)` = a keepalive PING is due now (`ready`
-    /// gates pinging before the shell handshake is up —
-    /// death still applies, bounding a handshake against a
-    /// dead peer).
-    pub(crate) fn check(&mut self, ready: bool, dead_msg: &'static str) -> Result<bool, RpcError> {
-        let now = std::time::Instant::now();
-        let started = *self.started.get_or_insert(now);
-        let mut anchor = self.last_inbound.map_or(started, |i| i.max(started));
-        // Gap forgiveness: a check gap wider than the keepalive
-        // means the driver wasn't watching (a blocking caller
-        // between calls). Each gap is charged one keepalive, not
-        // excused whole: a driver whose every pump comes late
-        // (a loaded box) must still see a dead link die.
-        if let Some(prev) = self.last_check {
-            let gap = now.duration_since(prev);
-            if gap > self.keepalive && anchor < prev {
-                anchor = (anchor + (gap - self.keepalive)).min(now);
-                self.last_inbound = Some(anchor);
-            }
-        }
-        self.last_check = Some(now);
-        let quiet = now.duration_since(anchor);
-        if quiet >= self.idle_timeout {
-            return Err(RpcError::Transport(dead_msg));
-        }
-        if ready
-            && quiet >= self.keepalive
-            && self
-                .last_ping
-                .is_none_or(|p| now.duration_since(p) >= self.keepalive)
-        {
-            self.last_ping = Some(now);
-            return Ok(true);
-        }
-        Ok(false)
-    }
 }
 
 // ============================================================

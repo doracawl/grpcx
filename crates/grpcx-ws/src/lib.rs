@@ -299,7 +299,19 @@ pub fn encode_frame(frame: &Frame, out: &mut Vec<u8>) {
 ///   directionality rule violated (enforced once the
 ///   v0.2 codec lands; v0.1 reports nothing).
 pub fn decode_frame(bytes: &[u8]) -> Result<(Frame, usize), WsError> {
-    codec::decode(bytes)
+    codec::decode(bytes, usize::MAX)
+}
+
+/// [`decode_frame`] for a reader that accepts at most
+/// `max_payload` payload bytes in one frame.
+///
+/// # Errors
+/// As [`decode_frame`], and [`WsError::PayloadTooLarge`] as soon
+/// as the frame header declares more than `max_payload` bytes,
+/// whether or not the payload has arrived — a reader need not
+/// buffer a frame it will refuse.
+pub fn decode_frame_max(bytes: &[u8], max_payload: usize) -> Result<(Frame, usize), WsError> {
+    codec::decode(bytes, max_payload)
 }
 
 /// Build the client `GET …` upgrade request (RFC 6455

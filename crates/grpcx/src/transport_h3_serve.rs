@@ -5,80 +5,76 @@ use crate::transport_h3::ServerConn;
 use crate::{RpcError, Server};
 use grpcx_crypto::TlsConfig;
 
-/// Per-connection driver task: mirror of `drive_tcp_conn`
-/// with the router's inbox channel in place of a per-conn
-/// fd. Owns the session + a cloned socket (concurrent
-/// `send_to` on a shared UDP fd is kernel-safe); replies
-/// go straight out — the router only ever reads.
-/// Exits on conn error: one bad conn kills its task, not
-/// the server (the TCP-serve lesson).
+/// Per-connection driver task: datagrams in from the router's
+/// inbox, replies straight out on a cloned socket (concurrent
+/// `send_to` on a shared UDP fd is kernel-safe). Between rounds
+/// it parks until a datagram, a streaming call's wake, or the
+/// next QUIC timer; with none of those an idle connection does
+/// not wake at all. Exits on conn error: one bad conn kills its
+/// task, not the server.
 pub(crate) async fn drive_h3_conn(
     mut conn: ServerConn,
-    rx: grpcx_rt::Receiver<alloc::vec::Vec<u8>>,
-    sock: std::net::UdpSocket,
-    peer: core::net::SocketAddr,
+    a: crate::quic_router::Accepted,
     server: crate::Server,
-    stop: alloc::sync::Arc<core::sync::atomic::AtomicBool>,
 ) {
-    use core::sync::atomic::Ordering;
-    let mut idle = 0u32;
+    let wake = alloc::sync::Arc::new(grpcx_rt::Notify::new());
+    conn.attach(crate::stream::ConnCtx {
+        rt: a.rt.clone(),
+        wake: alloc::sync::Arc::clone(&wake),
+    });
     // Passive idle GC — see drive_tcp_conn: checked after the
     // drain and refreshed by a served call.
     let max_idle = server.max_connection_idle();
     let mut last_active = std::time::Instant::now();
-    while !stop.load(Ordering::Relaxed) {
+    let mut next: Option<alloc::vec::Vec<u8>> = None;
+    loop {
+        if a.stop.load(core::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let mut progressed = false;
-        while let Ok(dg) = rx.try_recv() {
+        while let Some(dg) = next.take().or_else(|| a.rx.try_recv().ok()) {
             progressed = true;
             last_active = std::time::Instant::now();
             let Ok(outs) = conn.pump(Some(&dg)) else {
                 return;
             };
             for out in outs {
-                // Best-effort, exactly like the previous
-                // single-thread loop — a dropped reply is
-                // QUIC loss recovery's job.
-                let _ = sock.send_to(&out, peer);
+                // best effort: a dropped reply is QUIC loss
+                // recovery's job
+                let _ = a.sock.send_to(&out, a.peer);
             }
         }
         match conn.dispatch(&server) {
             Ok(0) => {}
-            Ok(_) => last_active = std::time::Instant::now(),
+            Ok(_) => {
+                progressed = true;
+                last_active = std::time::Instant::now();
+            }
             Err(_) => return,
         }
-        if max_idle.is_some_and(|budget| last_active.elapsed() > budget) {
-            return; // reaped — router removes the inbox on Closed
+        let mut wait = conn.next_wait();
+        if let Some(budget) = max_idle {
+            let Some(left) = budget.checked_sub(last_active.elapsed()) else {
+                return; // reaped — router removes the inbox on Closed
+            };
+            wait = Some(wait.map_or(left, |w| w.min(left)));
         }
         let Ok(outs) = conn.pump(None) else {
             return;
         };
         for out in outs {
             progressed = true;
-            let _ = sock.send_to(&out, peer);
+            let _ = a.sock.send_to(&out, a.peer);
         }
         if progressed {
-            idle = 0;
-        } else if idle < 4 {
-            idle += 1;
+            // let handler tasks queued on this worker run
             grpcx_rt::yield_now().await;
-        } else {
-            // Park on the inbox until the next QUIC timer
-            // (PTO / keepalive / deadlines run off pump(None)).
-            match grpcx_rt::timeout(conn.park_hint(), rx.recv()).await {
-                Ok(Some(dg)) => {
-                    last_active = std::time::Instant::now();
-                    let Ok(outs) = conn.pump(Some(&dg)) else {
-                        return;
-                    };
-                    for out in outs {
-                        let _ = sock.send_to(&out, peer);
-                    }
-                    idle = 0;
-                }
-                // Router dropped the sender — shutdown.
-                Ok(None) => return,
-                Err(_) => {}
-            }
+            continue;
+        }
+        match crate::quic_router::park(&a.rx, &wake, wait, &a.wakeups).await {
+            // the router dropped the inbox: shutdown or reaped
+            None => return,
+            Some(dg) => next = dg,
         }
     }
 }
@@ -96,10 +92,9 @@ impl Server {
         tls: &TlsConfig,
         stop: &core::sync::atomic::AtomicBool,
     ) -> Result<(), RpcError> {
-        crate::quic_router::serve(addr, stop, |a| {
+        crate::quic_router::serve(addr, stop, self.wakeup_counter(), |a| {
             let conn = self.accept_h3_with_cid(tls, a.cid).ok()?;
-            let server = self.clone();
-            Some(drive_h3_conn(conn, a.rx, a.sock, a.peer, server, a.stop))
+            Some(drive_h3_conn(conn, a, self.clone()))
         })
     }
 

@@ -11,6 +11,8 @@ use rustls::{
 };
 use std::io::{Read, Write};
 
+mod close;
+
 /// `TlsConfig` inner. The client side carries the raw trust store
 /// and ALPN list so we can rebuild a fresh `Arc<ClientConfig>` per
 /// handshake (rustls's `ClientConfig` is immutable post-construction;
@@ -170,14 +172,11 @@ impl ConnInner {
     }
 
     pub(super) fn encrypt_app_data(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, TlsError> {
-        // Interleave plaintext writes with wire drains:
-        // rustls caps its sendable-plaintext buffer
-        // (`set_buffer_limit`, default 64 KiB) — a
-        // single `write_all` of a >=64 KiB chunk fills
-        // the buffer and FAILS unless `write_tls` is
-        // drained between writes. Found by the
-        // tonic-TLS interop gate (64 KiB unary);
-        // small payloads never hit the cap.
+        // Interleave plaintext writes with wire drains: rustls caps
+        // its sendable-plaintext buffer (`set_buffer_limit`, default
+        // 64 KiB), and a write of a larger chunk FAILS unless
+        // `write_tls` is drained between writes (tonic-TLS interop
+        // gate, 64 KiB unary).
         let mut wire: Vec<u8> = Vec::new();
         let mut off = 0;
         while off < plaintext.len() {
@@ -189,8 +188,7 @@ impl ConnInner {
             off += n;
             let chunk = self.take_wire_bytes();
             if n == 0 && chunk.is_empty() {
-                // No progress in either direction —
-                // genuinely stuck.
+                // no progress in either direction: stuck
                 return Err(TlsError::Internal);
             }
             wire.extend_from_slice(&chunk);
@@ -200,13 +198,10 @@ impl ConnInner {
     }
 
     pub(super) fn decrypt_app_data(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, TlsError> {
-        // Interleave wire feeds with plaintext drains —
-        // the received-plaintext buffer is capped like
-        // the send side, and `feed_wire_bytes`'s
-        // break-on-zero would silently DROP the
-        // unconsumed remainder of a large burst (the
-        // receive-side twin of the encrypt cap, same
-        // interop-gate finding).
+        // Interleave wire feeds with plaintext drains: the received-
+        // plaintext buffer is capped like the send side, and
+        // `feed_wire_bytes`'s break-on-zero would silently DROP the
+        // unconsumed rest of a large burst (same interop finding).
         let mut bytes = ciphertext;
         let mut out: Vec<u8> = Vec::new();
         loop {
@@ -289,6 +284,7 @@ pub(super) trait ConnAccess {
     fn writer(&mut self) -> rustls::Writer<'_>;
     fn reader(&mut self) -> rustls::Reader<'_>;
     fn refresh_traffic_keys(&mut self) -> Result<(), RustlsError>;
+    fn send_close_notify(&mut self);
 }
 
 struct ClientAccess<'a>(&'a mut Box<ClientConnection>);
@@ -321,6 +317,9 @@ macro_rules! impl_conn_access {
             }
             fn refresh_traffic_keys(&mut self) -> Result<(), RustlsError> {
                 self.0.refresh_traffic_keys()
+            }
+            fn send_close_notify(&mut self) {
+                self.0.send_close_notify();
             }
         }
     };

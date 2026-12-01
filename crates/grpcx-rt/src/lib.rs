@@ -28,6 +28,7 @@ mod deque;
 mod executor;
 #[cfg(all(feature = "iouring", target_os = "linux"))]
 pub mod iouring;
+mod notify;
 mod runtime;
 mod timer;
 
@@ -37,6 +38,8 @@ pub mod __fuzz_helpers;
 pub use channel::{Receiver, Recv, Sender, TryRecvError, TrySendError, channel, oneshot};
 pub use executor::{
     Elapsed, Handle, Interval, JoinHandle, Readable, Sleep, Spawn, Timeout, Timer, block_on,
-    interval, readable, sleep, spawn, timeout,
+    interval, readable, ready, sleep, spawn, timeout,
 };
+pub use grpcx_io::Interest;
+pub use notify::{Either, Notified, Notify, Race, race};
 pub use runtime::{RtHandle, Runtime, YieldNow, yield_now};

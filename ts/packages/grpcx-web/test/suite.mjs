@@ -74,16 +74,18 @@ const tests = {
     );
     got.forEach((u, i) => check(s(u) === `m${i}`, `call ${i}`));
   },
-  async "16 MiB client stream under send backpressure"(c, t) {
+  // 3 MiB: three times the send high-water mark, within the 4 MiB a
+  // plain (non-streaming) service collects per call
+  async "3 MiB client stream under send backpressure"(c, t) {
     const call = c.clientStreaming(SVC, "Sum");
     const chunk = new Uint8Array(64 * 1024).fill(7);
     let peak = 0;
-    for (let i = 0; i < 256; i++) {
+    for (let i = 0; i < 48; i++) {
       await call.send(chunk);
       if (t.bufferedAmount) peak = Math.max(peak, t.bufferedAmount());
     }
     await call.closeSend();
-    check(s(await call.response()) === "256/16777216", "sum mismatch");
+    check(s(await call.response()) === "48/3145728", "sum mismatch");
     // classic WebSocket: a resolved send leaves at most the high-water mark
     // plus the frame just queued
     check(peak <= 1024 * 1024 + 70 * 1024, `bufferedAmount peaked at ${peak}`);

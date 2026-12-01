@@ -28,9 +28,19 @@ pub enum ReassemblyOutput {
 /// output enum signals whether a complete message is
 /// available, whether more fragments are expected, or
 /// whether the frame was a control frame (caller handles).
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct Reassembler {
     pending: Option<Pending>,
+    max_message: usize,
+}
+
+impl Default for Reassembler {
+    fn default() -> Self {
+        Reassembler {
+            pending: None,
+            max_message: usize::MAX,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +56,15 @@ impl Reassembler {
         Self::default()
     }
 
+    /// A reassembler that refuses a data message of more than
+    /// `max_message` payload bytes, fragmented or not.
+    pub fn with_max_message(max_message: usize) -> Self {
+        Reassembler {
+            pending: None,
+            max_message,
+        }
+    }
+
     /// Consume a frame, advance the state machine, and
     /// return a [`ReassemblyOutput`].
     ///
@@ -56,9 +75,18 @@ impl Reassembler {
     ///   still in progress.
     /// - [`WsError::InvalidUtf8`] — emitted Text message
     ///   payload is not valid UTF-8.
+    /// - [`WsError::PayloadTooLarge`] — the message would pass
+    ///   the reassembler's limit (see
+    ///   [`with_max_message`](Self::with_max_message)); the
+    ///   message in progress is dropped.
     pub fn feed(&mut self, frame: Frame) -> Result<ReassemblyOutput, WsError> {
         if frame.opcode.is_control() {
             return Ok(ReassemblyOutput::Control(frame));
+        }
+        let held = self.pending.as_ref().map_or(0, |p| p.payload.len());
+        if held.saturating_add(frame.payload.len()) > self.max_message {
+            self.pending = None;
+            return Err(WsError::PayloadTooLarge);
         }
         match (self.pending.as_mut(), frame.opcode) {
             // Empty + complete data frame → emit directly.

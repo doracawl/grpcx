@@ -1,0 +1,104 @@
+// A streaming call on one WebTransport stream: `grpcx/tcp-mux`
+// records for mux stream 1 (the browser call shape). QUIC's
+// stream flow control is the window: bytes are read off the
+// stream only while the call has room, and written only while
+// the stream's send buffer has room.
+
+use super::call::{MAX_MESSAGE, Shared};
+use super::mux::MuxCall;
+use crate::RpcError;
+use crate::mux::decode_mux_frame;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+/// Largest record accepted: one message plus mux framing.
+const MAX_RECORD: usize = MAX_MESSAGE + 64;
+
+pub(crate) struct WtStreamCall {
+    call: MuxCall,
+    buf: Vec<u8>,
+    peer_fin: bool,
+    fin_sent: bool,
+    /// The request headers (the first record) were read to start
+    /// the call.
+    headers_seen: bool,
+}
+
+impl WtStreamCall {
+    pub(crate) fn new(shared: Arc<Shared>) -> Self {
+        WtStreamCall {
+            call: MuxCall::new(shared, false, false),
+            buf: Vec::new(),
+            peer_fin: false,
+            fin_sent: false,
+            headers_seen: false,
+        }
+    }
+
+    /// Room for more stream bytes.
+    pub(crate) fn wants_input(&self) -> bool {
+        !self.peer_fin && (self.call.in_done || self.call.shared.in_room() > 0)
+    }
+
+    /// Bytes read off the stream (and whether it ended).
+    pub(crate) fn feed(&mut self, bytes: &[u8], fin: bool) -> Result<(), RpcError> {
+        self.buf.extend_from_slice(bytes);
+        let mut used = 0;
+        while self.buf.len() - used >= 4 {
+            let h = &self.buf[used..used + 4];
+            let len = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as usize;
+            if len > MAX_RECORD {
+                return Err(RpcError::Transport("tcp-mux: record exceeds size cap"));
+            }
+            if self.buf.len() - used < 4 + len {
+                break;
+            }
+            let rec = &self.buf[used + 4..used + 4 + len];
+            let (sid, ty, end, payload) = decode_mux_frame(rec)?;
+            if sid == 1 && ty == crate::mux::MUX_HEADERS && !self.headers_seen {
+                self.headers_seen = true;
+                if end {
+                    self.call.on_frame(crate::mux::MUX_DATA, true, &[])?;
+                }
+            } else if sid == 1 {
+                self.call.on_frame(ty, end, payload)?;
+            }
+            used += 4 + len;
+        }
+        self.buf.drain(..used);
+        if fin && !self.peer_fin {
+            self.peer_fin = true;
+            // a stream that ends without END_STREAM ends the request
+            self.call.on_frame(crate::mux::MUX_DATA, true, &[])?;
+        }
+        Ok(())
+    }
+
+    /// Records to write within `room` bytes of send buffer, and
+    /// whether the stream should be finished after them.
+    pub(crate) fn produce(&mut self, room: usize) -> (Vec<u8>, bool) {
+        let mut frames = Vec::new();
+        self.call.produce(1, room, &mut frames);
+        let mut out = Vec::new();
+        for f in frames {
+            out.extend_from_slice(&(f.len() as u32).to_be_bytes());
+            out.extend_from_slice(&f);
+        }
+        let fin = self.call.out_done && !self.fin_sent;
+        self.fin_sent |= fin;
+        (out, fin)
+    }
+
+    /// Both directions are over.
+    pub(crate) fn done(&self) -> bool {
+        self.fin_sent && (self.peer_fin || self.call.in_done)
+    }
+
+    pub(crate) fn fail(&mut self, err: RpcError) {
+        self.call.shared.fail(err);
+        self.call.in_done = true;
+        self.call.out_done = true;
+        self.fin_sent = true;
+        self.peer_fin = true;
+    }
+}

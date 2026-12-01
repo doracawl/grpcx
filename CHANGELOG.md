@@ -19,6 +19,104 @@ transports carrying wire format v2, plus a `RpcChannel` trait that
 lets generated client stubs ride either the existing v1 mux-frame
 pipelines or the v2 wire pipelines transparently.
 
+### Added (streaming)
+- Message-by-message streaming with backpressure on `grpcx/h3`,
+  WebTransport and `grpcx/ws-mux`: `StreamingService` (registered with
+  `Server::register_streaming`) runs each call's handler as a task with
+  a `StreamTx` / `StreamRx` pair; `StreamChannel::connect_h3` /
+  `connect_ws_mux` open client calls the same way. A send waits while
+  the call's queue (64 KiB) is full; inbound bytes are taken only up to
+  a 256 KiB window past what the application read, so a reader that
+  stops stops its peer through QUIC credit or ws-mux windows and the
+  other calls on the connection keep flowing.
+- ws-mux per-stream windows: the `WINDOW` frame (`0x07`), negotiated by
+  the `grpcx-mux-window` WebSocket subprotocol (see SPEC.md). Clients
+  that do not offer it (the `@grpcx/web` WebSocket transport, older
+  grpcx clients) keep the previous behaviour.
+- `grpcx-rt`: `Notify` (single-waiter wake with a stored permit),
+  `race`, and `ready(fd, interest)` (readiness for writing as well as
+  reading; `Interest` is re-exported).
+- `DatagramTransport::send_queued` / `flush`: queue bytes the socket
+  does not take now instead of waiting (TCP and TLS implement them).
+- `DatagramTransport::shutdown_write` (default: nothing; TCP and TLS
+  half-close the socket).
+- `grpcx-h3`: `set_request_body_cap`, `request_send_capacity`,
+  `raw_send_capacity`, `peek_headers`, `request_exists`
+  (`unparsed_request_bytes` is public for tests only and hidden from
+  the docs).
+- `grpcx-ws`: `decode_frame_max` (refuses a frame by its declared
+  length, before the payload arrives) and
+  `Reassembler::with_max_message` (refuses a message that grows past
+  the limit over continuation frames), both with `PayloadTooLarge`.
+- `Server::connection_wakeups`, `Server::set_max_send_stall`; example
+  `stream_soak`.
+
+### Changed (streaming)
+- Server connection tasks (h3, WebTransport, ws-mux, tcp-mux, h2c) no
+  longer wake on a polling slice (5 ms for TCP, up to 100 ms for QUIC)
+  or spin with yields: they park until traffic, a streaming call's wake,
+  a QUIC timer or the idle-reaping deadline, and shutdown wakes them.
+  An idle connection with liveness off costs no wakeups.
+- The listeners still wake on a timer, because the caller's stop flag
+  cannot wake them: an idle TCP listener (h2c, tcp-mux, ws-mux) parks
+  for 100 ms at a time (it parked for 500 µs, about 2000 wakes a
+  second), and the QUIC router (h3, WebTransport) for 100 ms. Stopping
+  a server is seen within that time; it then waits up to 2 s for its
+  connection tasks to end without spinning.
+- `TcpTransport` writes never spin: a full socket's bytes stay queued.
+  A server connection parks until the socket is writable and, past
+  1 MiB queued, stops reading and producing for that peer until it
+  drains, its streaming calls included (on a link without windows they
+  kept adding to the queue); a blocking `send` parks in the kernel and
+  fails after 30 s without progress (it retried with yields, up to four
+  million times, inside a runtime worker). A TLS server's handshake
+  queues its writes the same way instead of waiting for socket room.
+  One round reads at most 1 MiB before it dispatches. A ws-mux
+  connection's streaming calls get at most what is left below the
+  1 MiB queue limit and take turns at that room; other output (a plain
+  call's whole answer, h2c and tcp-mux frames) is queued whole and can
+  pass the limit, after which the connection reads and dispatches
+  nothing until the queue is below it again. A connection whose queue
+  stays above the limit while the socket takes none of it for 30 s
+  (`Server::set_max_send_stall`) is closed, so a peer that neither
+  reads nor writes no longer holds it; a peer that reads slowly stays
+  connected.
+- With link liveness on, a ws-mux connection (client or server)
+  waiting for its upgrade parks until the liveness deadline instead of
+  waking every millisecond: no keepalive probe goes out before the
+  upgrade, so only the death check is due.
+- ws-mux limits: a server keeps state only for streams a `HEADERS`
+  opened, at most 1024 streams and calls per link, and answers a
+  `HEADERS` for an id already used with `RST`. It takes WebSocket
+  messages of at most 4 MiB + 16 bytes (one mux frame), whole or
+  fragmented; a frame header declaring more, or fragments adding up to
+  more, close the link with 1009 before the bytes are buffered: the
+  Close is the last frame the server sends; once it is written the
+  server half-closes the socket (over TLS after a `close_notify`),
+  and it drops what the peer still sends and stops dispatching. The
+  connection ends once the peer closes, and at most 1 s after the
+  Close was queued even if the peer never reads it. On a link
+  without windows the unread request bytes of a link's calls and the
+  request bodies waiting for their call are capped at 16 MiB together,
+  and one waiting body at 4 MiB + 5 bytes (a plain call's whole request
+  body waits there until its END, counted with each message's 5-byte
+  prefix, so one 4 MiB message fits as it does on a windowed link); on a
+  windowed link a plain service collects at most 4 MiB of request
+  messages per call, and the plain calls collecting there at most
+  16 MiB together (windowed streaming calls are bounded by their
+  windows and do not count). Past a limit the stream ends with
+  `RESOURCE_EXHAUSTED`.
+- `grpcx-h3`: a request body cap counts the stream's unparsed bytes
+  too, and DATA payload moves to the body as it arrives, so a DATA
+  frame larger than the cap no longer waits whole in the reassembly
+  buffer. Frames of other types than DATA and HEADERS on a request
+  stream (reserved types included) are dropped as they arrive instead
+  of being buffered whole (frame types RFC 9114 does not allow on a
+  request stream are ignored the same way, not treated as
+  `H3_FRAME_UNEXPECTED`). With a body cap set, a HEADERS frame
+  declaring more than the cap resets that stream with
+  `H3_EXCESSIVE_LOAD`; the connection's other requests go on.
+
 ### Added (WebTransport)
 - `transport-wt` feature (default): `serve_wt_until(addr, tls, path,
   stop, new_handler)` runs a `WtHandler` per WebTransport session
@@ -819,6 +917,10 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   its files change or `reload()` is called), `set_alpn()`,
   `validity()`. No signal handler or file
   watcher is installed; the server decides when to call these.
+- `TlsConnection::close_notify()` — the `close_notify` alert as wire
+  bytes, to send before a connection's write side ends; and
+  `TlsConnection::peer_closed()` — whether the peer's `close_notify`
+  arrived among the bytes decrypted so far.
 
 ---
 

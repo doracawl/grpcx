@@ -48,7 +48,6 @@
 
 extern crate alloc;
 
-use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -57,11 +56,22 @@ pub mod __fuzz_helpers;
 mod alpn;
 mod framing;
 mod headers;
+#[cfg(any(
+    feature = "transport-h3",
+    feature = "transport-h2",
+    feature = "transport-tcp-mux",
+    feature = "transport-ws-mux"
+))]
+mod live_tasks;
 #[cfg(any(feature = "transport-ws-mux", feature = "transport-tcp-mux"))]
 mod mux;
 #[cfg(feature = "transport-h3")]
 mod quic_router;
+mod server;
 mod sizes;
+mod status;
+#[cfg(any(feature = "transport-h3", feature = "transport-ws-mux"))]
+mod stream;
 #[cfg(feature = "transport-tcp-mux")]
 mod tcpmux;
 #[cfg(any(
@@ -102,9 +112,13 @@ pub use headers::{
 };
 #[cfg(any(feature = "transport-ws-mux", feature = "transport-tcp-mux"))]
 pub use mux::{
-    MUX_DATA, MUX_END_STREAM, MUX_HEADERS, MUX_TRAILERS, decode_header_list, decode_mux_frame,
-    encode_header_list, encode_mux_frame,
+    MUX_DATA, MUX_END_STREAM, MUX_HEADERS, MUX_TRAILERS, MUX_WINDOW, WS_MUX_WINDOW_PROTOCOL,
+    decode_header_list, decode_mux_frame, encode_header_list, encode_mux_frame,
 };
+pub use server::Server;
+pub use status::{Status, StatusCode};
+#[cfg(any(feature = "transport-h3", feature = "transport-ws-mux"))]
+pub use stream::{CallFuture, Liveness, StreamChannel, StreamRx, StreamTx, StreamingService};
 #[cfg(feature = "transport-tcp-mux")]
 pub use tcpmux::TcpMuxServerConn;
 #[cfg(any(
@@ -314,99 +328,8 @@ pub enum RpcKind {
 }
 
 // ============================================================
-// Status.
+// Metadata.
 // ============================================================
-
-/// gRPC RPC status — a `(code, human-readable message)`
-/// pair carried in response trailers.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Status {
-    /// The numeric status code per the gRPC spec.
-    pub code: StatusCode,
-    /// Optional human-readable status message.
-    pub message: String,
-}
-
-/// gRPC standard status codes (numeric values match the
-/// spec; see `SPEC.md` for the table).
-///
-/// Repr-default so the discriminant equals the spec
-/// number (`Ok = 0`, `Cancelled = 1`, …,
-/// `Unauthenticated = 16`).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[repr(i32)]
-pub enum StatusCode {
-    /// `0` — no error.
-    #[default]
-    Ok = 0,
-    /// `1` — the operation was cancelled.
-    Cancelled = 1,
-    /// `2` — unknown error.
-    Unknown = 2,
-    /// `3` — caller specified an invalid argument.
-    InvalidArgument = 3,
-    /// `4` — deadline expired before the operation
-    /// completed.
-    DeadlineExceeded = 4,
-    /// `5` — requested entity not found.
-    NotFound = 5,
-    /// `6` — entity that a client attempted to create
-    /// already exists.
-    AlreadyExists = 6,
-    /// `7` — caller does not have permission.
-    PermissionDenied = 7,
-    /// `8` — a resource has been exhausted (quota, etc.).
-    ResourceExhausted = 8,
-    /// `9` — operation rejected because the system is not
-    /// in a state required for the operation's execution.
-    FailedPrecondition = 9,
-    /// `10` — operation aborted (typically due to a
-    /// concurrency issue).
-    Aborted = 10,
-    /// `11` — operation attempted past the valid range.
-    OutOfRange = 11,
-    /// `12` — operation is not implemented or supported.
-    Unimplemented = 12,
-    /// `13` — internal errors.
-    Internal = 13,
-    /// `14` — service unavailable.
-    Unavailable = 14,
-    /// `15` — unrecoverable data loss or corruption.
-    DataLoss = 15,
-    /// `16` — request lacks valid authentication
-    /// credentials.
-    Unauthenticated = 16,
-}
-
-impl StatusCode {
-    /// Map a numeric `grpc-status` value back to the
-    /// enum. Returns `None` outside `0..=16` (the gRPC
-    /// spec reserves nothing else; unknown codes are a
-    /// peer bug surfaced as a codec error by
-    /// [`parse_trailers`]).
-    pub fn from_i32(n: i32) -> Option<Self> {
-        Some(match n {
-            0 => StatusCode::Ok,
-            1 => StatusCode::Cancelled,
-            2 => StatusCode::Unknown,
-            3 => StatusCode::InvalidArgument,
-            4 => StatusCode::DeadlineExceeded,
-            5 => StatusCode::NotFound,
-            6 => StatusCode::AlreadyExists,
-            7 => StatusCode::PermissionDenied,
-            8 => StatusCode::ResourceExhausted,
-            9 => StatusCode::FailedPrecondition,
-            10 => StatusCode::Aborted,
-            11 => StatusCode::OutOfRange,
-            12 => StatusCode::Unimplemented,
-            13 => StatusCode::Internal,
-            14 => StatusCode::Unavailable,
-            15 => StatusCode::DataLoss,
-            16 => StatusCode::Unauthenticated,
-            _ => return None,
-        })
-    }
-}
 
 /// HTTP-shaped header bag carried alongside an RPC.
 /// Headers may carry binary values (the `-bin` suffix
@@ -712,100 +635,6 @@ pub(crate) fn dispatch_streaming_deadline(
         }));
     }
     r
-}
-
-// ============================================================
-// Server.
-// ============================================================
-
-/// Server-side dispatcher that owns a set of [`Service`]
-/// trait objects and accepts incoming connections.
-///
-/// Cloning is cheap and shares the service registry (the
-/// tonic-`Router` shape) — the threaded TCP serve loop
-/// hands each connection task its own `Server` clone.
-#[derive(Default, Clone)]
-pub struct Server {
-    services: alloc::sync::Arc<Vec<Box<dyn Service + Send + Sync>>>,
-    /// Passive idle GC (0.25): a connection with no
-    /// inbound traffic for this long is reaped by its
-    /// serve task. `None` (default) = never — the
-    /// server-side-liveness-off decision stands; this is
-    /// reaping, not probing.
-    max_connection_idle: Option<core::time::Duration>,
-}
-
-impl Server {
-    /// Construct a fresh server with no registered
-    /// services.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Opt into passive idle-connection GC: serve-loop
-    /// connections with no inbound traffic and no call
-    /// served for `idle` are reaped (task exits). The
-    /// blocking client does NOT auto-reconnect — a reaped
-    /// client's next call fails and the caller
-    /// re-establishes. `None` (default) keeps them forever.
-    pub fn set_max_connection_idle(&mut self, idle: Option<core::time::Duration>) {
-        self.max_connection_idle = idle;
-    }
-
-    pub(crate) fn max_connection_idle(&self) -> Option<core::time::Duration> {
-        self.max_connection_idle
-    }
-
-    /// Register a service. The server walks the
-    /// registered services' [`Service::name`]s on each
-    /// incoming RPC to find the dispatcher.
-    ///
-    /// # Panics
-    ///
-    /// Panics if called while a serve loop is running (the
-    /// registry is shared with live connection tasks).
-    /// Register every service first, then serve; once all
-    /// serve loops have stopped, registration re-opens.
-    pub fn register(&mut self, svc: Box<dyn Service + Send + Sync>) {
-        alloc::sync::Arc::get_mut(&mut self.services)
-            .expect("grpcx: register while a serve loop is running")
-            .push(svc);
-    }
-
-    /// Bind to `addr` and serve registered services over
-    /// `transport`. Blocks until the server shuts down.
-    ///
-    /// # v0.x implementation status
-    ///
-    /// v0.1 ships the API surface only — this function
-    /// panics with `unimplemented!()`. Per-transport
-    /// accept loops land at v0.3 (`grpcx/h3`), v0.6
-    /// (`grpcx/ws-mux`).
-    pub fn listen(&self, _addr: &str, _transport: TransportKind) -> Result<(), RpcError> {
-        unimplemented!("use Server::listen_h3(addr, tls) / listen_h3_until")
-    }
-
-    /// Number of registered services. Exposed so callers
-    /// can sanity-check their service-registration phase.
-    pub fn service_count(&self) -> usize {
-        self.services.len()
-    }
-
-    /// Route an incoming RPC's service name to its
-    /// registered dispatcher.
-    #[cfg(any(
-        feature = "transport-h3",
-        feature = "transport-ws-mux",
-        feature = "transport-h2",
-        feature = "transport-tcp-mux",
-        feature = "transport-uds"
-    ))]
-    pub(crate) fn find_service(&self, name: &str) -> Option<&(dyn Service + Send + Sync)> {
-        self.services
-            .iter()
-            .map(Box::as_ref)
-            .find(|s| s.name() == name)
-    }
 }
 
 #[cfg(test)]

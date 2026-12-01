@@ -30,10 +30,13 @@ use crate::qpack_dynamic::{
     encode_decoder_instruction,
 };
 mod quic_knobs;
+mod raw_streams;
+mod request_bufs;
+mod request_drain;
+mod request_flow;
 
 use crate::settings::{parse_settings, serialize_settings};
 use crate::stream::WT_BIDI_SIGNAL;
-use crate::varint::{read_varint, varint_len, write_varint};
 use crate::{
     Error, Frame, Header, Settings, StreamType, decode_frame, encode_field_section, encode_frame,
     read_stream_type, static_entry, write_stream_type,
@@ -151,12 +154,17 @@ struct RequestState {
     body_fin: bool,
     received_headers: Option<Vec<Header>>,
     headers_dispatched: bool,
-    /// Trailing HEADERS section (the second HEADERS frame
-    /// on the stream — RFC 9114 §4.1 allows
-    /// `HEADERS DATA* HEADERS`). gRPC carries
-    /// `grpc-status` here. v1.3 layer-up patch for L10.
+    /// Trailing HEADERS section (RFC 9114 §4.1 `HEADERS DATA*
+    /// HEADERS`); gRPC carries `grpc-status` here.
     received_trailers: Option<Vec<Header>>,
     trailers_dispatched: bool,
+    /// Unread plus unparsed bytes past which QUIC is not read (`None`: unbounded).
+    body_cap: Option<usize>,
+    /// Payload bytes of the current DATA frame (into `body`) or
+    /// other non-HEADERS frame (dropped, `skip_payload`) still to
+    /// come; neither goes through `in_buf`.
+    payload_left: u64,
+    skip_payload: bool,
 }
 
 impl Connection {
@@ -571,137 +579,6 @@ impl Connection {
         Ok(())
     }
 
-    /// Drain L4 bytes for one already-registered bidi `sid` into
-    /// its `RequestState`, then run the H/3 frame decoder over
-    /// what's accumulated. Used both by `pump`'s per-cycle
-    /// `drain_request_streams` and by `accept_request` (which
-    /// drains synchronously on pop so a just-accepted request's
-    /// HEADERS are immediately available via `read_headers`).
-    fn drain_one_request(&mut self, sid: u64) -> Result<(), Error> {
-        {
-            // Read straight into the request's reassembly
-            // buffer — the old bounce through a temporary
-            // Vec doubled the copy on every bulk drain.
-            let st = self.requests.get_mut(&sid).expect("registered sid");
-            let (_, fin) = self.quic.read_stream(StreamId(sid), &mut st.in_buf);
-            if fin {
-                st.body_fin = true;
-            }
-        }
-
-        // Deferred-drain cursor: the per-frame
-        // `in_buf.drain(..)` memmoved the whole remaining
-        // tail once per frame (hot on the 64 KiB profile —
-        // several DATA frames per burst); track consumed
-        // bytes and drain ONCE on exit instead.
-        let mut consumed: usize = 0;
-        loop {
-            // DATA fast path: stream the payload straight from
-            // `in_buf` into `body` — `decode_frame` would copy
-            // it into an owned `Frame` and the match arm would
-            // copy it again (the double copy showed up hot on
-            // the 64 KiB profile).
-            {
-                let st = self.requests.get_mut(&sid).expect("registered sid");
-                let mut cursor: &[u8] = &st.in_buf[consumed..];
-                let before_len = cursor.len();
-                if let Ok(ty) = crate::varint::read_varint(&mut cursor)
-                    && ty == crate::frame::TYPE_DATA
-                {
-                    let Ok(len) = crate::varint::read_varint(&mut cursor) else {
-                        break; // header incomplete — wait for more bytes
-                    };
-                    let hdr = before_len - cursor.len();
-                    let len = len as usize;
-                    if cursor.len() < len {
-                        break; // payload incomplete
-                    }
-                    let start = consumed + hdr;
-                    // (split borrow: body and in_buf are
-                    // disjoint fields of the same state)
-                    let (body, in_buf) = (&mut st.body, &st.in_buf);
-                    body.extend_from_slice(&in_buf[start..start + len]);
-                    consumed += hdr + len;
-                    continue;
-                }
-            }
-            // Pull one frame out of `in_buf` in a tight scope so
-            // the per-frame match below can re-borrow `self`.
-            let frame = {
-                let st = self.requests.get_mut(&sid).expect("registered sid");
-                let mut cursor: &[u8] = &st.in_buf[consumed..];
-                let before_len = cursor.len();
-                match decode_frame(&mut cursor) {
-                    Ok(f) => {
-                        consumed += before_len - cursor.len();
-                        f
-                    }
-                    Err(_) => break,
-                }
-            };
-            match frame {
-                Frame::Headers {
-                    encoded_field_section,
-                } => {
-                    // First HEADERS = request / response header
-                    // section; second HEADERS = trailing
-                    // section (RFC 9114 §4.1 `HEADERS DATA*
-                    // HEADERS` — gRPC's `grpc-status` rides
-                    // there). Decoding goes against
-                    // `peer_dynamic_table`; if it's empty the
-                    // path behaves identically to static-only.
-                    // A third HEADERS frame is a peer protocol
-                    // violation and is dropped.
-                    let slot = self.requests.get(&sid).map(|st| {
-                        (
-                            st.received_headers.is_some(),
-                            st.received_trailers.is_some(),
-                        )
-                    });
-                    let slot = match slot {
-                        Some((false, _)) => 0,    // leading section
-                        Some((true, false)) => 1, // trailing section
-                        _ => 2,                   // excess — drop
-                    };
-                    if slot < 2 {
-                        let hdrs = crate::qpack::decode_field_section_with_table(
-                            &encoded_field_section,
-                            &self.peer_dynamic_table,
-                        )?;
-                        let st = self.requests.get_mut(&sid).expect("registered sid");
-                        if slot == 0 {
-                            st.received_headers = Some(hdrs);
-                        } else {
-                            st.received_trailers = Some(hdrs);
-                        }
-                        // Queue Section-Ack on the local decoder
-                        // stream (flushed next pump) — only for a
-                        // section that referenced the dynamic
-                        // table: RFC 9204 §4.4.1 forbids it when
-                        // the Required Insert Count (first byte,
-                        // encoded 0 = no reference) is zero.
-                        if encoded_field_section.first() != Some(&0) {
-                            self.pending_section_acks.push(sid);
-                        }
-                    }
-                }
-                Frame::Data { payload } => {
-                    let st = self.requests.get_mut(&sid).expect("registered sid");
-                    st.body.extend_from_slice(&payload);
-                }
-                // Forward-compat: unknown / reserved frame types
-                // on request streams are reserved-skip per RFC
-                // 9114 §7.2.8.
-                _ => {}
-            }
-        }
-        if consumed > 0 {
-            let st = self.requests.get_mut(&sid).expect("registered sid");
-            st.in_buf.drain(..consumed);
-        }
-        Ok(())
-    }
-
     // ============================================================
     // Request-stream API.
     // ============================================================
@@ -876,45 +753,6 @@ impl Connection {
         Ok(None)
     }
 
-    /// Release all connection-side state for a finished
-    /// request stream (v1.3): the H/3 `RequestState` and
-    /// the underlying L4 stream entry. Call once the
-    /// caller has consumed everything it needs (headers /
-    /// body / trailers) — further reads on the handle
-    /// return empty/`None`. Without this, every RPC leaks
-    /// one dead request entry and the per-pump stream
-    /// sweep degrades linearly with call count.
-    pub fn close_request(&mut self, stream: &RequestStream) {
-        if let Some(mut st) = self.requests.remove(&stream.sid.0) {
-            // Recycle the big per-request buffers (see
-            // `spare_request_bufs`).
-            for mut b in [
-                core::mem::take(&mut st.in_buf),
-                core::mem::take(&mut st.body),
-            ] {
-                if b.capacity() > 0 && self.spare_request_bufs.len() < 8 {
-                    b.clear();
-                    self.spare_request_bufs.push(b);
-                }
-            }
-        }
-        self.quic.close_stream(stream.sid);
-    }
-
-    /// A `RequestState` with its two big buffers taken from
-    /// the spare pool when available (capacity recycling —
-    /// see `spare_request_bufs`).
-    fn fresh_request_state(&mut self) -> RequestState {
-        let mut st = RequestState::default();
-        if let Some(b) = self.spare_request_bufs.pop() {
-            st.in_buf = b;
-        }
-        if let Some(b) = self.spare_request_bufs.pop() {
-            st.body = b;
-        }
-        st
-    }
-
     /// `true` once a trailing HEADERS section has arrived on
     /// `stream` and hasn't been read out via
     /// [`read_trailers`] yet.
@@ -1026,143 +864,6 @@ impl Connection {
     /// (test probe).
     pub fn peer_dynamic_table_capacity(&self) -> u64 {
         self.peer_dynamic_table.capacity()
-    }
-
-    // ============================================================
-    // 1.1.0: upper-layer raw-stream surface for WebTransport
-    // (RFC 9220) and similar extensions. Lets a higher layer claim
-    // reserved-typed uni streams + opt peer bidis out of L5's
-    // H/3 request path, and open its own raw uni / bi streams
-    // without L5 framing.
-    // ============================================================
-
-    /// Pop the next peer-initiated **reserved-typed** uni stream
-    /// L5 hasn't claimed for its own H/3 use (control / QPACK /
-    /// push). Returns `(stream_id, raw_type_code)`. Any post-prefix
-    /// bytes that arrived in the same QUIC frame as the type byte
-    /// are buffered and retrievable via [`read_stream_raw`]; new
-    /// bytes flow through L4 normally.
-    ///
-    /// 1.1.0 addition; backwards-compatible — existing callers
-    /// that don't poll this leave reserved streams sitting on the
-    /// queue (no flow-control runaway since v0.5 doesn't carry
-    /// stream flow-control).
-    ///
-    /// [`read_stream_raw`]: Connection::read_stream_raw
-    pub fn accept_unknown_uni_stream(&mut self) -> Option<(StreamId, u64)> {
-        if self.unknown_uni_pending.is_empty() {
-            None
-        } else {
-            let (sid, type_code) = self.unknown_uni_pending.remove(0);
-            Some((StreamId(sid), type_code))
-        }
-    }
-
-    /// Pop the next peer-initiated bidi stream that opens with
-    /// the WebTransport stream signal ([`WT_BIDI_SIGNAL`]) and
-    /// claim it out of L5's H/3 request path: [`accept_request`]
-    /// never returns it and L5 never decodes H/3 frames on it.
-    /// The upper layer owns I/O via [`read_stream_raw`] /
-    /// [`write_stream_raw`]; the bytes read back start with the
-    /// signal itself.
-    ///
-    /// Returns `None` when no such bidi has arrived; bidis that
-    /// open with an HTTP/3 frame stay with [`accept_request`].
-    ///
-    /// [`accept_request`]: Connection::accept_request
-    /// [`read_stream_raw`]: Connection::read_stream_raw
-    /// [`write_stream_raw`]: Connection::write_stream_raw
-    pub fn accept_unknown_bi_stream(&mut self) -> Option<StreamId> {
-        let i = self
-            .incoming_requests
-            .iter()
-            .position(|&sid| self.bidi_lead(sid) == Some(WT_BIDI_SIGNAL))?;
-        Some(StreamId(self.incoming_requests.remove(i)))
-    }
-
-    /// Release a raw stream the caller is done with in both
-    /// directions (see [`grpcx_quic::QuicConnection::close_stream`]);
-    /// a peer stream's count is re-granted once it is reclaimed.
-    pub fn close_stream_raw(&mut self, sid: StreamId) {
-        self.claimed_uni_buf.remove(&sid.0);
-        self.quic.close_stream(sid);
-    }
-
-    /// Open a new locally-initiated **raw** uni stream — passes
-    /// straight through to L4 [`grpcx_quic::QuicConnection::open_uni`].
-    /// No H/3 type byte is written; the caller owns framing.
-    ///
-    /// 1.1.0 addition for WebTransport's uni stream path.
-    pub fn open_uni_raw(&mut self) -> StreamId {
-        self.quic.open_uni()
-    }
-
-    /// Open a new locally-initiated **raw** bidi stream — passes
-    /// straight through to L4 [`grpcx_quic::QuicConnection::open_bi`].
-    /// L5 never frames or decodes it (it is not a request).
-    ///
-    /// 1.1.0 addition for WebTransport's bidi stream path.
-    pub fn open_bi_raw(&mut self) -> StreamId {
-        self.quic.open_bi()
-    }
-
-    /// Drain buffered bytes for `sid` into `out`. Returns
-    /// `(total_bytes_read, fin)`. Drains 1.1.0's claim-time buffer
-    /// (post-prefix bytes captured for reserved-typed uni) before
-    /// falling through to fresh L4 bytes.
-    pub fn read_stream_raw(&mut self, sid: StreamId, out: &mut Vec<u8>) -> (usize, bool) {
-        let start = out.len();
-        if let Some(buf) = self.claimed_uni_buf.remove(&sid.0) {
-            out.extend_from_slice(&buf);
-        }
-        let (_, fin) = self.quic.read_stream(sid, out);
-        (out.len() - start, fin)
-    }
-
-    /// Write raw bytes to `sid` — passes through to L4
-    /// [`grpcx_quic::QuicConnection::write_stream`]. No H/3
-    /// framing.
-    pub fn write_stream_raw(
-        &mut self,
-        sid: StreamId,
-        data: &[u8],
-        fin: bool,
-    ) -> Result<usize, grpcx_quic::Error> {
-        self.quic.write_stream(sid, data, fin)
-    }
-
-    /// Send one H/3 datagram (RFC 9297) on `stream`.
-    /// Encodes the leading `[quarter_stream_id varint][payload]`
-    /// shape over L4's `send_datagram`. `stream.0` must be on the
-    /// 4-stride class boundary (`stream.0 % 4 == 0`); otherwise
-    /// returns `Error::Internal`. 1.2.0 addition.
-    pub fn send_h3_datagram(&mut self, stream: StreamId, payload: &[u8]) -> Result<(), Error> {
-        if !stream.0.is_multiple_of(4) {
-            return Err(Error::Internal);
-        }
-        let quarter = stream.0 / 4;
-        let n = varint_len(quarter);
-        let mut wire = Vec::with_capacity(n + payload.len());
-        let mut tmp = [0u8; 8];
-        write_varint(quarter, &mut tmp)?;
-        wire.extend_from_slice(&tmp[..n]);
-        wire.extend_from_slice(payload);
-        self.quic.send_datagram(&wire)?;
-        Ok(())
-    }
-
-    /// Pop the next inbound H/3 datagram, decoded into
-    /// `(stream_id, payload)`. Returns `None` when nothing is
-    /// pending or when the next inbound datagram has a malformed
-    /// leading varint (silent drop per RFC 9297 §2.1 — malformed
-    /// datagrams are non-fatal). 1.2.0 addition.
-    pub fn recv_h3_datagram(&mut self) -> Option<(StreamId, Vec<u8>)> {
-        let raw = self.quic.recv_datagram()?;
-        let mut cursor: &[u8] = &raw;
-        let quarter = read_varint(&mut cursor).ok()?;
-        let consumed = raw.len() - cursor.len();
-        let stream_id = quarter.checked_mul(4)?;
-        Some((StreamId(stream_id), raw[consumed..].to_vec()))
     }
 
     /// Bytes still queued on our local decoder stream that we

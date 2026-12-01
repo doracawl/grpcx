@@ -11,11 +11,15 @@
 
 use crate::RpcError;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::AtomicBool;
 use grpcx_crypto::TlsConfig;
 use grpcx_h3::{Connection as H3Connection, RequestStream, Settings};
 use grpcx_quic::{ConnectionId, QuicConnection, StreamId, TransportParams};
 use grpcx_wt::Session;
+
+#[path = "transport_wt_drive.rs"]
+mod drive;
+use drive::drive_wt_conn;
 
 /// Idle bound announced as `max_idle_timeout` and enforced.
 const IDLE_TIMEOUT_MS: u64 = 30_000;
@@ -34,6 +38,7 @@ pub trait WtHandler: Send + 'static {
 pub struct WtSessionIo<'a> {
     h3: &'a mut H3Connection,
     session: &'a mut Session,
+    cx: Option<&'a crate::stream::ConnCtx>,
 }
 
 fn wt_err(_: grpcx_wt::Error) -> RpcError {
@@ -66,6 +71,18 @@ impl WtSessionIo<'_> {
             .map_err(wt_err)
     }
 
+    /// Room in `stream`'s send buffer: bytes a write takes before
+    /// they wait on the peer's credit.
+    pub fn send_capacity(&self, stream: u64) -> usize {
+        self.h3.raw_send_capacity(StreamId(stream))
+    }
+
+    /// The serve loop's runtime and wake signal (absent outside
+    /// a serve loop).
+    pub(crate) fn conn_ctx(&self) -> Option<&crate::stream::ConnCtx> {
+        self.cx
+    }
+
     /// Release `stream` once both directions are done (or after
     /// a reset): its state goes, and a client stream's slot is
     /// granted again.
@@ -96,6 +113,7 @@ pub(crate) struct WtConn<H> {
     requests: Vec<RequestStream>,
     session: Option<Session>,
     handler: H,
+    cx: Option<crate::stream::ConnCtx>,
 }
 
 impl<H: WtHandler> WtConn<H> {
@@ -127,6 +145,7 @@ impl<H: WtHandler> WtConn<H> {
             requests: Vec::new(),
             session: None,
             handler,
+            cx: None,
         })
     }
 
@@ -172,6 +191,7 @@ impl<H: WtHandler> WtConn<H> {
         let mut io = WtSessionIo {
             h3: &mut self.conn,
             session,
+            cx: self.cx.as_ref(),
         };
         self.handler.poll(&mut io)?;
         Ok(true)
@@ -196,59 +216,6 @@ impl<H: WtHandler> WtConn<H> {
     }
 }
 
-/// Per-connection task: datagrams in from the router's inbox,
-/// replies straight out on the shared socket.
-pub(crate) async fn drive_wt_conn<H: WtHandler>(mut c: WtConn<H>, a: crate::quic_router::Accepted) {
-    let send = |outs: Vec<Vec<u8>>| {
-        for out in outs {
-            // best effort: QUIC loss recovery owns a drop
-            let _ = a.sock.send_to(&out, a.peer);
-        }
-    };
-    let mut idle = 0u32;
-    loop {
-        if a.stop.load(Ordering::Relaxed) {
-            c.close();
-            if let Ok(outs) = c.pump(None) {
-                send(outs);
-            }
-            return;
-        }
-        let mut progressed = false;
-        while let Ok(dg) = a.rx.try_recv() {
-            progressed = true;
-            let Ok(outs) = c.pump(Some(&dg)) else { return };
-            send(outs);
-        }
-        match c.service() {
-            Ok(true) => {}
-            _ => return,
-        }
-        let Ok(outs) = c.pump(None) else { return };
-        progressed |= !outs.is_empty();
-        send(outs);
-        if progressed {
-            idle = 0;
-        } else if idle < 4 {
-            idle += 1;
-            grpcx_rt::yield_now().await;
-        } else {
-            // park on the inbox until the next QUIC timer
-            let now_us = c.epoch.elapsed().as_micros() as u64;
-            let park = crate::quic_router::task_park(c.conn.next_deadline_us(), now_us);
-            match grpcx_rt::timeout(park, a.rx.recv()).await {
-                Ok(Some(dg)) => {
-                    let Ok(outs) = c.pump(Some(&dg)) else { return };
-                    send(outs);
-                    idle = 0;
-                }
-                Ok(None) => return,
-                Err(_) => {}
-            }
-        }
-    }
-}
-
 /// Bind `addr` (UDP) and serve WebTransport sessions at `path`
 /// until `stop` flips true; each connection's session is run
 /// by a handler from `new_handler`. One session per
@@ -264,7 +231,24 @@ where
     H: WtHandler,
     F: Fn() -> H,
 {
-    crate::quic_router::serve(addr, stop, |a| {
+    let wakeups = alloc::sync::Arc::default();
+    serve_wt_counted(addr, tls, path, stop, &wakeups, new_handler)
+}
+
+/// [`serve_wt_until`] counting task wakeups into `wakeups`.
+pub(crate) fn serve_wt_counted<H, F>(
+    addr: &str,
+    tls: &TlsConfig,
+    path: &str,
+    stop: &AtomicBool,
+    wakeups: &alloc::sync::Arc<core::sync::atomic::AtomicU64>,
+    new_handler: F,
+) -> Result<(), RpcError>
+where
+    H: WtHandler,
+    F: Fn() -> H,
+{
+    crate::quic_router::serve(addr, stop, wakeups, |a| {
         let c = WtConn::new(tls, a.cid, path.as_bytes(), new_handler()).ok()?;
         Some(drive_wt_conn(c, a))
     })

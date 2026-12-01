@@ -1,3 +1,4 @@
+// CARVE-OUT: pre-existing god file (IO seam, blocking facades); it shrinks on every touch
 // Transport-agnostic runtime seam, shared by the H/3 and
 // H/2 wirings (extracted from `transport_h3.rs` when the
 // h2c interop bridge landed — charter 2026-06-11):
@@ -15,7 +16,6 @@
 //   the channel's negotiated transport.
 
 use crate::{Metadata, Method, RpcError};
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 // ============================================================
@@ -76,6 +76,25 @@ pub trait DatagramTransport {
         std::thread::yield_now();
         Ok(false)
     }
+
+    /// Queue `chunk` without waiting: what the socket takes now goes
+    /// out, the rest stays in the transport until [`flush`](Self::flush).
+    /// Default: [`send`](Self::send).
+    fn send_queued(&mut self, chunk: &[u8]) -> Result<(), RpcError> {
+        self.send(chunk)
+    }
+
+    /// Write what the socket takes now of the bytes
+    /// [`send_queued`](Self::send_queued) left; returns how many are
+    /// still queued. Default: nothing is ever queued.
+    fn flush(&mut self) -> Result<usize, RpcError> {
+        Ok(0)
+    }
+
+    /// Send nothing more: the peer reads an end of stream after the
+    /// bytes already written, while reading goes on. Default: nothing
+    /// (a transport without a half-close).
+    fn shutdown_write(&mut self) {}
 }
 
 // ============================================================
@@ -106,7 +125,12 @@ pub(crate) struct FdParker {
     target_os = "freebsd"
 ))]
 impl FdParker {
-    /// Watch `fd` for readability. The registration is
+    /// Watch `fd` for readability, see [`watch`](Self::watch).
+    pub(crate) fn new(fd: grpcx_io::RawFd) -> Result<Self, RpcError> {
+        Self::watch(fd, grpcx_io::Interest::READABLE)
+    }
+
+    /// Watch `fd` for `interest`. The registration is
     /// edge-shaped on both backends (`EV_CLEAR` /
     /// `EPOLLET`), which is lost-wakeup-safe here because
     /// every drive loop drains its socket to `WouldBlock`
@@ -114,12 +138,15 @@ impl FdParker {
     /// fresh edge, and an fd that is already readable at
     /// registration time delivers an initial event on both
     /// kernels.
-    pub(crate) fn new(fd: grpcx_io::RawFd) -> Result<Self, RpcError> {
+    pub(crate) fn watch(
+        fd: grpcx_io::RawFd,
+        interest: grpcx_io::Interest,
+    ) -> Result<Self, RpcError> {
         let poll =
             grpcx_io::Poll::new().map_err(|_| RpcError::Transport("reactor: create failed"))?;
         let mut src = grpcx_io::SourceFd::new(fd);
         poll.registry()
-            .register(&mut src, grpcx_io::Token(0), grpcx_io::Interest::READABLE)
+            .register(&mut src, grpcx_io::Token(0), interest)
             .map_err(|_| RpcError::Transport("reactor: register failed"))?;
         Ok(FdParker {
             poll,
@@ -518,467 +545,26 @@ pub fn call_bidi(
     Err(RpcError::TransportUnavailable)
 }
 
-// ============================================================
-// Connected channel (D5 — the tonic-shaped bootstrap).
-// ============================================================
+#[path = "connected_channel.rs"]
+mod connected_channel;
+pub use connected_channel::ConnectedChannel;
 
-/// A [`Channel`](crate::Channel) bundled with its
-/// transport — the tonic-habit client handle. Generated
-/// client fns take `&mut ConnectedChannel`; the blocking
-/// drive happens inside.
-pub struct ConnectedChannel {
-    pub(crate) channel: crate::Channel,
-    pub(crate) transport: Box<dyn DatagramTransport>,
-}
+#[path = "tcp_transport.rs"]
+mod tcp_transport;
+pub use tcp_transport::TcpTransport;
 
-impl ConnectedChannel {
-    /// Bundle an existing sans-IO channel with any
-    /// transport (in-memory pairs in tests, sockets in
-    /// production).
-    pub fn new(channel: crate::Channel, transport: Box<dyn DatagramTransport>) -> Self {
-        ConnectedChannel { channel, transport }
-    }
-
-    /// The underlying sans-IO channel — for per-channel
-    /// tuning ([`Channel::set_link_liveness`](crate::Channel::set_link_liveness),
-    /// [`Channel::set_datagram_budget`](crate::Channel::set_datagram_budget)).
-    pub fn channel_mut(&mut self) -> &mut crate::Channel {
-        &mut self.channel
-    }
-
-    /// Unary RPC, blocking.
-    pub fn call_unary(
-        &mut self,
-        method: &Method,
-        metadata: &Metadata,
-        request: &[u8],
-    ) -> Result<(Vec<u8>, Metadata), RpcError> {
-        call_unary(
-            &mut self.channel,
-            self.transport.as_mut(),
-            method,
-            metadata,
-            request,
-        )
-    }
-
-    /// Server-streaming RPC, blocking.
-    pub fn call_server_streaming(
-        &mut self,
-        method: &Method,
-        metadata: &Metadata,
-        request: &[u8],
-    ) -> Result<(Vec<Vec<u8>>, Metadata), RpcError> {
-        call_server_streaming(
-            &mut self.channel,
-            self.transport.as_mut(),
-            method,
-            metadata,
-            request,
-        )
-    }
-
-    /// Client-streaming RPC, blocking.
-    pub fn call_client_streaming(
-        &mut self,
-        method: &Method,
-        metadata: &Metadata,
-        requests: &[&[u8]],
-    ) -> Result<(Vec<u8>, Metadata), RpcError> {
-        call_client_streaming(
-            &mut self.channel,
-            self.transport.as_mut(),
-            method,
-            metadata,
-            requests,
-        )
-    }
-
-    /// Bidirectional-streaming RPC, blocking batch shape.
-    pub fn call_bidi(
-        &mut self,
-        method: &Method,
-        metadata: &Metadata,
-        requests: &[&[u8]],
-    ) -> Result<(Vec<Vec<u8>>, Metadata), RpcError> {
-        call_bidi(
-            &mut self.channel,
-            self.transport.as_mut(),
-            method,
-            metadata,
-            requests,
-        )
-    }
-}
-
-impl crate::RpcChannel for ConnectedChannel {
-    fn call_unary(
-        &mut self,
-        method: &Method,
-        metadata: &Metadata,
-        request: &[u8],
-    ) -> Result<(Vec<u8>, Metadata), RpcError> {
-        ConnectedChannel::call_unary(self, method, metadata, request)
-    }
-
-    fn call_server_streaming(
-        &mut self,
-        method: &Method,
-        metadata: &Metadata,
-        request: &[u8],
-    ) -> Result<(Vec<Vec<u8>>, Metadata), RpcError> {
-        ConnectedChannel::call_server_streaming(self, method, metadata, request)
-    }
-
-    fn call_client_streaming(
-        &mut self,
-        method: &Method,
-        metadata: &Metadata,
-        requests: &[&[u8]],
-    ) -> Result<(Vec<u8>, Metadata), RpcError> {
-        ConnectedChannel::call_client_streaming(self, method, metadata, requests)
-    }
-
-    fn call_bidi(
-        &mut self,
-        method: &Method,
-        metadata: &Metadata,
-        requests: &[&[u8]],
-    ) -> Result<(Vec<Vec<u8>>, Metadata), RpcError> {
-        ConnectedChannel::call_bidi(self, method, metadata, requests)
-    }
-}
-
-// ============================================================
-// TCP transport (byte-stream chunks through the same
-// DatagramTransport seam — the pumps are chunk-oriented,
-// TCP boundaries don't matter). Shared by h2c and
-// tcp-mux.
-// ============================================================
-
-/// Non-blocking TCP transport.
-pub struct TcpTransport {
-    stream: std::net::TcpStream,
-    buf: Box<[u8; 65536]>,
-    /// Reactor handle for the idle park; built on first
-    /// [`DatagramTransport::wait_readable`].
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd"
-    ))]
-    parker: Option<FdParker>,
-}
-
-impl TcpTransport {
-    /// Connect to `addr`.
-    pub fn connect(addr: &str) -> Result<Self, RpcError> {
-        let stream = std::net::TcpStream::connect(addr)
-            .map_err(|_| RpcError::Transport("tcp: connect failed"))?;
-        Self::from_stream(stream)
-    }
-
-    /// Wrap an accepted stream (server side).
-    pub fn from_stream(stream: std::net::TcpStream) -> Result<Self, RpcError> {
-        stream
-            .set_nonblocking(true)
-            .map_err(|_| RpcError::Transport("tcp: nonblocking failed"))?;
-        stream.set_nodelay(true).ok();
-        Ok(TcpTransport {
-            stream,
-            buf: Box::new([0u8; 65536]),
-            #[cfg(any(
-                target_os = "linux",
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "freebsd"
-            ))]
-            parker: None,
-        })
-    }
-}
-
-impl DatagramTransport for TcpTransport {
-    fn send(&mut self, chunk: &[u8]) -> Result<(), RpcError> {
-        use std::io::Write;
-        // Non-blocking write loop: a chunk larger than the
-        // free kernel send buffer hits WouldBlock mid-way
-        // (`write_all` would abort and corrupt the
-        // stream). Spin-yield until the peer drains —
-        // request-response shaped traffic guarantees a
-        // reader on the other side — with a stall cap for
-        // dead peers that stopped reading.
-        let mut off = 0;
-        let mut stalls = 0u32;
-        while off < chunk.len() {
-            match self.stream.write(&chunk[off..]) {
-                Ok(0) => return Err(RpcError::Transport("tcp: peer closed")),
-                Ok(n) => {
-                    off += n;
-                    stalls = 0;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if stalls >= 4_000_000 {
-                        return Err(RpcError::Transport("tcp: send stalled"));
-                    }
-                    stalls += 1;
-                    std::thread::yield_now();
-                }
-                Err(_) => return Err(RpcError::Transport("tcp: write failed")),
-            }
-        }
-        Ok(())
-    }
-    fn recv(&mut self) -> Result<Option<Vec<u8>>, RpcError> {
-        use std::io::Read;
-        match self.stream.read(&mut self.buf[..]) {
-            Ok(0) => Err(RpcError::Transport("tcp: peer closed")),
-            Ok(n) => Ok(Some(self.buf[..n].to_vec())),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
-            Err(_) => Err(RpcError::Transport("tcp: read failed")),
-        }
-    }
-
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd"
-    ))]
-    fn wait_readable(&mut self, timeout: core::time::Duration) -> Result<bool, RpcError> {
-        use std::os::fd::AsRawFd;
-        if self.parker.is_none() {
-            self.parker = Some(FdParker::new(self.stream.as_raw_fd())?);
-        }
-        if let Some(p) = self.parker.as_mut() {
-            p.park(timeout)?;
-        }
-        Ok(true)
-    }
-}
-
-// ============================================================
-// Shared TCP accept loop (h2c / tcp-mux servers).
-// ============================================================
-
-/// What the accept loop needs from one server-side
-/// connection: bytes in/out + request dispatch.
 #[cfg(any(
     feature = "transport-h2",
     feature = "transport-tcp-mux",
     feature = "transport-ws-mux"
 ))]
-pub(crate) trait TcpServeConn {
-    fn pump(&mut self, incoming: Option<&[u8]>) -> Result<Vec<Vec<u8>>, RpcError>;
-    fn dispatch(&mut self, server: &crate::Server) -> Result<usize, RpcError>;
-}
-
-/// [`serve_tcp_until_with`] over a bare [`TcpTransport`]
-/// (the h2c / tcp-mux shape).
+#[path = "tcp_serve.rs"]
+mod tcp_serve;
+#[cfg(feature = "transport-h2-tls")]
+pub(crate) use tcp_serve::serve_tcp_until_with;
 #[cfg(any(
     feature = "transport-h2",
     feature = "transport-tcp-mux",
     feature = "transport-ws-mux"
 ))]
-pub(crate) fn serve_tcp_until<C: TcpServeConn + Send + 'static>(
-    server: &crate::Server,
-    addr: &str,
-    stop: &core::sync::atomic::AtomicBool,
-    accept: impl Fn(&crate::Server) -> C,
-) -> Result<(), RpcError> {
-    serve_tcp_until_with(server, addr, stop, accept, TcpTransport::from_stream)
-}
-
-/// One connection's serve task: drain → pump → dispatch →
-/// flush, then a short spin and an event-driven wait
-/// (`readable` on the conn socket, sliced by a 5 ms
-/// timeout — the slice bounds only stop latency; traffic
-/// wakes the task immediately via the reactor). Peer errors end the
-/// task — a client hanging up is lifecycle, not failure —
-/// and a poisoned connection does not take the server down.
-#[cfg(any(
-    feature = "transport-h2",
-    feature = "transport-tcp-mux",
-    feature = "transport-ws-mux"
-))]
-async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
-    mut t: T,
-    mut conn: C,
-    fd: grpcx_io::RawFd,
-    server: crate::Server,
-    stop: alloc::sync::Arc<core::sync::atomic::AtomicBool>,
-) {
-    use core::sync::atomic::Ordering;
-    let mut idle = 0u32;
-    // Passive idle GC: reap once neither inbound bytes nor a
-    // served call land within max_connection_idle; checked after
-    // the drain, so queued bytes and handler time never count.
-    let max_idle = server.max_connection_idle();
-    let mut last_active = std::time::Instant::now();
-    while !stop.load(Ordering::Relaxed) {
-        let mut progressed = false;
-        loop {
-            match t.recv() {
-                Ok(Some(chunk)) => {
-                    progressed = true;
-                    last_active = std::time::Instant::now();
-                    let Ok(outs) = conn.pump(Some(&chunk)) else {
-                        return;
-                    };
-                    for out in outs {
-                        if t.send(&out).is_err() {
-                            return;
-                        }
-                    }
-                }
-                Ok(None) => break,
-                Err(_) => return,
-            }
-        }
-        match conn.dispatch(&server) {
-            Ok(0) => {}
-            Ok(_) => last_active = std::time::Instant::now(),
-            Err(_) => return,
-        }
-        if max_idle.is_some_and(|budget| last_active.elapsed() > budget) {
-            return; // reaped — task exits, conn drops
-        }
-        let Ok(outs) = conn.pump(None) else {
-            return;
-        };
-        for out in outs {
-            progressed = true;
-            if t.send(&out).is_err() {
-                return;
-            }
-        }
-        if progressed {
-            idle = 0;
-        } else if idle < 4 {
-            // The drive_once spin budget (measured there):
-            // catch chunks already in flight without a
-            // reactor round trip.
-            idle += 1;
-            grpcx_rt::yield_now().await;
-        } else {
-            let _ = grpcx_rt::timeout(core::time::Duration::from_millis(5), grpcx_rt::readable(fd))
-                .await;
-        }
-    }
-}
-
-/// Bind a TCP listener and serve until `stop` flips —
-/// event-driven and multi-core (the L2-Runtime serve,
-/// charter 2026-06-12). The accept loop stays on the
-/// calling thread (parking on the LISTENER fd in
-/// [`PARK_SLICE`] slices); each accepted connection runs
-/// as a task on a work-stealing [`grpcx_rt::Runtime`],
-/// woken by `readable` on its own socket. `wrap` builds
-/// the per-connection transport from the accepted stream
-/// (bare TCP, or the TLS middleware); the connection fd is
-/// taken from the stream BEFORE wrapping, so the
-/// [`DatagramTransport`] seam needs no fd surface.
-#[cfg(any(
-    feature = "transport-h2",
-    feature = "transport-tcp-mux",
-    feature = "transport-ws-mux"
-))]
-pub(crate) fn serve_tcp_until_with<C, T>(
-    server: &crate::Server,
-    addr: &str,
-    stop: &core::sync::atomic::AtomicBool,
-    accept: impl Fn(&crate::Server) -> C,
-    wrap: impl Fn(std::net::TcpStream) -> Result<T, RpcError>,
-) -> Result<(), RpcError>
-where
-    C: TcpServeConn + Send + 'static,
-    T: DatagramTransport + Send + 'static,
-{
-    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::os::fd::AsRawFd;
-    let listener =
-        std::net::TcpListener::bind(addr).map_err(|_| RpcError::Transport("tcp: bind failed"))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|_| RpcError::Transport("tcp: nonblocking failed"))?;
-
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(2)
-        .clamp(2, 8);
-    let rt = grpcx_rt::Runtime::new(workers)
-        .map_err(|_| RpcError::Transport("rt: runtime init failed"))?;
-    // Tasks can't borrow the caller's `stop` (`spawn` needs
-    // 'static) — they watch this owned mirror instead.
-    let task_stop = alloc::sync::Arc::new(AtomicBool::new(false));
-    let live = alloc::sync::Arc::new(AtomicUsize::new(0));
-
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd"
-    ))]
-    let mut parker: Option<FdParker> = None;
-
-    while !stop.load(Ordering::Relaxed) {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                let fd = stream.as_raw_fd();
-                let t = wrap(stream)?;
-                let conn = accept(server);
-                let server = server.clone();
-                let task_stop = alloc::sync::Arc::clone(&task_stop);
-                let live = alloc::sync::Arc::clone(&live);
-                live.fetch_add(1, Ordering::AcqRel);
-                rt.spawn(async move {
-                    drive_tcp_conn(t, conn, fd, server, task_stop).await;
-                    live.fetch_sub(1, Ordering::AcqRel);
-                });
-                // Re-poll immediately — accepts arrive in
-                // bursts.
-                continue;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(_) => {
-                task_stop.store(true, Ordering::Relaxed);
-                return Err(RpcError::Transport("tcp: accept failed"));
-            }
-        }
-        // Quiet listener: park until a connection attempt
-        // lands (or one stall slice — bounds stop latency).
-        #[cfg(any(
-            target_os = "linux",
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "freebsd"
-        ))]
-        {
-            if parker.is_none() {
-                parker = Some(FdParker::new(listener.as_raw_fd())?);
-            }
-            if let Some(p) = parker.as_mut() {
-                p.park(PARK_SLICE)?;
-            }
-        }
-        #[cfg(not(any(
-            target_os = "linux",
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "freebsd"
-        )))]
-        std::thread::yield_now();
-    }
-
-    // Wind down: connection tasks observe the mirror within
-    // one ~5 ms slice. The cap is a dead-man guard, not an
-    // expected path; dropping the Runtime joins its workers
-    // either way.
-    task_stop.store(true, Ordering::Relaxed);
-    let deadline = std::time::Instant::now() + core::time::Duration::from_secs(2);
-    while live.load(Ordering::Acquire) > 0 && std::time::Instant::now() < deadline {
-        std::thread::yield_now();
-    }
-    Ok(())
-}
+pub(crate) use tcp_serve::{TcpServeConn, serve_tcp_until};
