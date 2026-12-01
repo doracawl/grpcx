@@ -59,6 +59,11 @@ pipelines or the v2 wire pipelines transparently.
   while the connection's task waited for a worker were checked against
   the budget before they were read. Applies to h2c, tcp-mux, ws-mux and
   h3 serving.
+- `grpcx/ws-mux` and `grpcx/tcp-mux` link liveness charges each pump gap
+  wider than the keepalive as one keepalive instead of forgiving it
+  whole, so a black-holed link driven by a loop whose every pump comes
+  late (a loaded machine) still dies after about idle-timeout /
+  keepalive pumps.
 - The `grpcx/ws-mux` server answers a WebSocket upgrade without
   `Sec-WebSocket-Extensions` or `Sec-WebSocket-Protocol`. It used to
   echo the client's offers, so a browser that offered

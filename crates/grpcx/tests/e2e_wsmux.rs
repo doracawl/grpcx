@@ -323,6 +323,33 @@ fn ws_mux_quiet_link_stays_up_via_keepalive() {
     panic!("post-idle ws-mux call did not complete");
 }
 
+/// Every pump arrives later than the keepalive interval (a
+/// loaded box): each late gap is charged one keepalive, so
+/// the dead link still dies after a bounded number of pumps
+/// instead of being re-anchored forever.
+#[test]
+fn ws_mux_blackholed_link_dies_when_every_pump_is_late() {
+    let mut lb = Loopback::new();
+    lb.establish();
+    lb.channel
+        .set_link_liveness(
+            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(50),
+        )
+        .unwrap();
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        if let Err(e) = lb.channel.pump_ws(None) {
+            assert!(
+                matches!(e, RpcError::Transport("ws-mux: link dead")),
+                "got {e:?}"
+            );
+            return;
+        }
+    }
+    panic!("a black-holed link pumped every 15 ms must die within 20 pumps");
+}
+
 #[test]
 fn ws_mux_blackholed_link_dies_within_idle_timeout() {
     let mut lb = Loopback::new();

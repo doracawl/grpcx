@@ -251,18 +251,21 @@ impl LinkLiveness {
     /// dead peer).
     pub(crate) fn check(&mut self, ready: bool, dead_msg: &'static str) -> Result<bool, RpcError> {
         let now = std::time::Instant::now();
-        // Gap forgiveness: a check gap wider than the
-        // keepalive interval means the driver wasn't
-        // watching (a blocking caller between calls) —
-        // re-anchor instead of firing a false death.
-        if let Some(prev) = self.last_check
-            && now.duration_since(prev) > self.keepalive
-        {
-            self.last_inbound = Some(now);
+        let started = *self.started.get_or_insert(now);
+        let mut anchor = self.last_inbound.map_or(started, |i| i.max(started));
+        // Gap forgiveness: a check gap wider than the keepalive
+        // means the driver wasn't watching (a blocking caller
+        // between calls). Each gap is charged one keepalive, not
+        // excused whole: a driver whose every pump comes late
+        // (a loaded box) must still see a dead link die.
+        if let Some(prev) = self.last_check {
+            let gap = now.duration_since(prev);
+            if gap > self.keepalive && anchor < prev {
+                anchor = (anchor + (gap - self.keepalive)).min(now);
+                self.last_inbound = Some(anchor);
+            }
         }
         self.last_check = Some(now);
-        let started = *self.started.get_or_insert(now);
-        let anchor = self.last_inbound.map_or(started, |i| i.max(started));
         let quiet = now.duration_since(anchor);
         if quiet >= self.idle_timeout {
             return Err(RpcError::Transport(dead_msg));
