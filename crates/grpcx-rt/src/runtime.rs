@@ -33,7 +33,7 @@
 //!
 //! `sleep` / `readable` (defined in the `executor` module) dispatch to
 //! this runtime's shared timer/reactor via [`register_sleep_mt`] /
-//! [`register_readable_mt`] when polled on a worker thread, falling back
+//! [`register_ready_mt`] when polled on a worker thread, falling back
 //! to the current-thread runtime otherwise. A cooperative budget
 //! ([`budget_exhausted`], [`yield_now`]) keeps a task that stays ready
 //! from starving its worker's peers.
@@ -41,7 +41,7 @@
 extern crate std;
 
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -55,9 +55,12 @@ use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::Instant;
 
-use grpcx_io::{
-    Events, Interest, IoResult, Poll as Reactor, RawFd, Registry, SourceFd, Token, Waker as IoWaker,
-};
+use grpcx_io::{Events, IoResult, Poll as Reactor, Registry, SourceFd, Token, Waker as IoWaker};
+
+#[path = "runtime_io.rs"]
+mod io;
+use io::IoWaiters;
+pub(crate) use io::{deregister_ready_mt, refresh_ready_mt, register_ready_mt};
 
 use crate::deque::{Deque, Steal};
 use crate::executor::{JoinHandle, JoinShared, Spawn};
@@ -267,31 +270,6 @@ fn run_task(task: Arc<Task>) {
 // ============================================================
 // Shared runtime state — held by Arc across workers + driver.
 // ============================================================
-
-struct IoEntry {
-    fd: RawFd,
-    waker: Waker,
-}
-
-struct IoWaiters {
-    next: usize,
-    map: BTreeMap<usize, IoEntry>,
-}
-
-impl IoWaiters {
-    fn new() -> Self {
-        Self {
-            next: 0,
-            map: BTreeMap::new(),
-        }
-    }
-
-    fn alloc(&mut self) -> usize {
-        let token = self.next;
-        self.next = self.next.wrapping_add(1);
-        token
-    }
-}
 
 struct Shared {
     /// Overflow + off-worker queue.
@@ -527,60 +505,6 @@ pub(crate) fn register_sleep_mt(ticks: u64, waker: Waker, done: Arc<AtomicBool>)
         let _ = cur.shared.driver_unparker.wake();
         true
     })
-}
-
-/// Register `fd` for one-shot readability on the current worker's
-/// runtime. Returns the token, or `None` to fall back to the
-/// current-thread runtime.
-pub(crate) fn register_readable_mt(fd: RawFd, waker: Waker) -> Option<usize> {
-    MT_CURRENT.with(|c| {
-        let cur = c.borrow();
-        let cur = cur.as_ref()?;
-        let mut io = cur.shared.io.lock().unwrap();
-        let token = io.alloc();
-        let mut source = SourceFd::new(fd);
-        cur.shared
-            .registry
-            .register(&mut source, Token(token), Interest::READABLE)
-            .expect("grpcx-rt: reactor register failed");
-        io.map.insert(token, IoEntry { fd, waker });
-        drop(io);
-        // Interrupt the driver so it re-polls with the new fd registered.
-        let _ = cur.shared.driver_unparker.wake();
-        Some(token)
-    })
-}
-
-/// Refresh the waker for a pending MT readiness registration. Returns
-/// `Some(true)` if still pending, `Some(false)` if it already fired
-/// (one-shot deregistered), `None` if no MT runtime is current.
-pub(crate) fn refresh_readable_mt(token: usize, waker: Waker) -> Option<bool> {
-    MT_CURRENT.with(|c| {
-        let cur = c.borrow();
-        let cur = cur.as_ref()?;
-        let mut io = cur.shared.io.lock().unwrap();
-        match io.map.get_mut(&token) {
-            Some(entry) => {
-                entry.waker = waker;
-                Some(true)
-            }
-            None => Some(false),
-        }
-    })
-}
-
-/// Deregister a still-pending MT readiness registration (on drop).
-pub(crate) fn deregister_readable_mt(token: usize, fd: RawFd) {
-    let _ = MT_CURRENT.try_with(|c| {
-        let cur = c.borrow();
-        if let Some(cur) = cur.as_ref() {
-            let mut io = cur.shared.io.lock().unwrap();
-            if io.map.remove(&token).is_some() {
-                let mut source = SourceFd::new(fd);
-                let _ = cur.shared.registry.deregister(&mut source);
-            }
-        }
-    });
 }
 
 /// Consume one unit of cooperative budget; return `true` when it is just

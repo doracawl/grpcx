@@ -49,7 +49,7 @@ use std::thread::ThreadId;
 use std::time::Instant;
 
 use grpcx_io::{
-    Events, Interest, IoResult, Poll as Reactor, RawFd, Registry, SourceFd, Token, Waker as IoWaker,
+    Events, IoResult, Poll as Reactor, RawFd, Registry, SourceFd, Token, Waker as IoWaker,
 };
 
 use crate::timer::{Entry as TimerEntry, Wheel};
@@ -561,116 +561,9 @@ impl<T> Future for JoinHandle<T> {
     }
 }
 
-// ============================================================
-// Reactor readiness primitive (v0.2 minimal IO surface).
-//
-// The general AsyncRead / AsyncWrite traits land in v0.6; v0.2 exposes
-// just enough to await fd readiness and exercise the Waker ↔ Poll loop.
-// ============================================================
-
-/// Return a future that completes when `fd` becomes readable.
-///
-/// Registers `fd` with the current runtime's reactor one-shot (see
-/// module docs). The fd must stay valid until the future completes or
-/// is dropped.
-///
-/// # Panics
-///
-/// The returned future panics on first poll if awaited outside a
-/// [`block_on`] context.
-pub fn readable(fd: RawFd) -> Readable {
-    Readable {
-        fd,
-        token: None,
-        mt: false,
-    }
-}
-
-/// Future returned by [`readable`]. Resolves once the fd is readable.
-pub struct Readable {
-    fd: RawFd,
-    token: Option<usize>,
-    /// True once registered on a multi-thread runtime (vs current-thread).
-    mt: bool,
-}
-
-impl Future for Readable {
-    type Output = ();
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let this = self.get_mut();
-
-        if let Some(token) = this.token {
-            // Already registered. Still mapped → not fired yet (refresh
-            // the waker and stay pending); gone → the runtime fired and
-            // deregistered it one-shot → ready. Route to whichever
-            // runtime registered it.
-            if this.mt {
-                return match crate::runtime::refresh_readable_mt(token, cx.waker().clone()) {
-                    Some(true) => Poll::Pending,
-                    _ => {
-                        this.token = None;
-                        Poll::Ready(())
-                    }
-                };
-            }
-            let inner = current();
-            let mut io = inner.io.borrow_mut();
-            if let Some(entry) = io.map.get_mut(&token) {
-                entry.waker = cx.waker().clone();
-                return Poll::Pending;
-            }
-            this.token = None;
-            return Poll::Ready(());
-        }
-
-        // First poll: register the fd. Prefer a multi-thread runtime's
-        // shared reactor; otherwise the current-thread runtime.
-        if let Some(token) = crate::runtime::register_readable_mt(this.fd, cx.waker().clone()) {
-            this.mt = true;
-            this.token = Some(token);
-            return Poll::Pending;
-        }
-
-        let inner = current();
-        let token = inner.io.borrow_mut().alloc();
-        let mut source = SourceFd::new(this.fd);
-        inner
-            .registry
-            .register(&mut source, Token(token), Interest::READABLE)
-            .expect("grpcx-rt: reactor register failed");
-        inner.io.borrow_mut().map.insert(
-            token,
-            IoEntry {
-                fd: this.fd,
-                waker: cx.waker().clone(),
-            },
-        );
-        this.token = Some(token);
-        Poll::Pending
-    }
-}
-
-impl Drop for Readable {
-    fn drop(&mut self) {
-        let Some(token) = self.token else { return };
-        if self.mt {
-            crate::runtime::deregister_readable_mt(token, self.fd);
-            return;
-        }
-        // Deregister if still pending. Ignore failures during teardown
-        // and any case where the runtime is already gone.
-        let _ = CURRENT.try_with(|c| {
-            if let Some(inner) = c.borrow().as_ref() {
-                let inner = Rc::clone(inner);
-                if inner.io.borrow_mut().map.remove(&token).is_some() {
-                    let mut source = SourceFd::new(self.fd);
-                    let _ = inner.registry.deregister(&mut source);
-                }
-            }
-        });
-    }
-}
+#[path = "executor_io.rs"]
+mod io;
+pub use io::{Readable, readable, ready};
 
 // ============================================================
 // Time — Sleep / Timer / Timeout / Interval (v0.3).
