@@ -6,7 +6,8 @@
 //!
 //! 1. Client sends an H/3 bidi-stream HEADERS frame with:
 //!    - `:method = CONNECT`
-//!    - `:protocol = webtransport`
+//!    - `:protocol = webtransport` (`webtransport-h3` in the
+//!      later drafts, which WebKit sends)
 //!    - `:scheme = https`
 //!    - `:authority = <authority>`
 //!    - `:path = <path>`
@@ -68,7 +69,7 @@ pub fn validate_connect_request(headers: &[Header]) -> Result<(Vec<u8>, Vec<u8>)
     if method != Some(b"CONNECT") {
         return Err(Error::BadStreamFrame);
     }
-    if protocol != Some(b"webtransport") {
+    if !matches!(protocol, Some(b"webtransport" | b"webtransport-h3")) {
         return Err(Error::BadStreamFrame);
     }
     let scheme = scheme.ok_or(Error::BadStreamFrame)?;

@@ -64,11 +64,18 @@ fn headers(sid: u32, service: &str, method: &str) -> Vec<u8> {
 /// without pause, stays connected however long the send backlog
 /// stays above its limit: what the socket takes while the server
 /// is parked counts as progress.
+///
+/// The server sees the reader only through its socket, and a
+/// receiver with a large buffer reopens its window in bursts: on
+/// macOS loopback the buffer grows past 1 MiB and the sender waits
+/// until a few hundred KiB were read, which at the pace below takes
+/// over 100 ms, and several times that when the sleeps overrun on a
+/// loaded box. The stall limit leaves room for that and the reading
+/// still takes more than twice as long.
 #[test]
 fn a_slow_reader_of_large_plain_answers_stays_connected() {
-    let f = Fixture::start_with(Kind::WsMux, |s| {
-        s.set_max_send_stall(Duration::from_millis(500))
-    });
+    let stall = Duration::from_secs(2);
+    let f = Fixture::start_with(Kind::WsMux, |s| s.set_max_send_stall(stall));
     let _warm = f.connect(None);
     let mut s = raw_client(&f.addr);
     let (calls, size) = (4u32, 3usize << 20);
@@ -83,8 +90,8 @@ fn a_slow_reader_of_large_plain_answers_stays_connected() {
     }
     s.write_all(&wire).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    // about 2.5 MiB/s: the answers take several times the stall
-    // limit to arrive
+    // at most 64 KiB per 25 ms, 2.5 MiB/s: the 12 MiB take at
+    // least 4.8 s to arrive
     let mut buf = vec![0u8; 64 * 1024];
     let (mut got, t0) = (0usize, Instant::now());
     while got < calls as usize * size {
@@ -95,7 +102,7 @@ fn a_slow_reader_of_large_plain_answers_stays_connected() {
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    assert!(t0.elapsed() > Duration::from_secs(2), "{:?}", t0.elapsed());
+    assert!(t0.elapsed() > 2 * stall, "{:?}", t0.elapsed());
 }
 
 /// The server's frames from `bytes`: their opcodes and, for a

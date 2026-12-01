@@ -51,6 +51,19 @@ pipelines or the v2 wire pipelines transparently.
 - `Server::connection_wakeups`, `Server::set_max_send_stall`; example
   `stream_soak`.
 
+### Fixed (WebTransport)
+- WebKit on macOS (27.2, the engine Safari uses) opens WebTransport
+  sessions to grpcx servers. It closed the connection with H3_NO_ERROR right after the
+  SETTINGS exchange, without a CONNECT: it needs the `reset_stream_at`
+  transport parameter and `SETTINGS_WT_ENABLED` (`0x2c7cf000`) of the
+  later drafts, and it sends `:protocol = webtransport-h3`. QUIC
+  endpoints now announce `reset_stream_at` and take RESET_STREAM_AT
+  (`0x24`) as a RESET_STREAM (the bytes below its reliable size are not
+  held back); HTTP/3 settings with WebTransport on send
+  `SETTINGS_WT_ENABLED = 1` next to the draft-02 id and take it from a
+  peer; the CONNECT check accepts either token. Chrome keeps the
+  draft-02 exchange.
+
 ### Changed (streaming)
 - Server connection tasks (h3, WebTransport, ws-mux, tcp-mux, h2c) no
   longer wake on a polling slice (5 ms for TCP, up to 100 ms for QUIC)

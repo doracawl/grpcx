@@ -18,6 +18,11 @@ const H3_DATAGRAM: u64 = 0x33;
 /// non-zero offers WebTransport.
 pub const WT_SETTING_IDS: [u64; 3] = [0x2b60_3742, 0xc671_706a, 0x14e9_cd29];
 
+/// `SETTINGS_WT_ENABLED` of the later drafts (draft-15). Sent
+/// next to the draft-02 id: WebKit on macOS opens no session to a server
+/// that sends only the draft-02 one.
+const WT_ENABLED: u64 = 0x2c7c_f000;
+
 pub(crate) fn serialize_settings(s: &Settings) -> Vec<SettingPair> {
     let mut pairs = Vec::new();
     let mut put = |id, value| pairs.push(SettingPair { id, value });
@@ -38,6 +43,7 @@ pub(crate) fn serialize_settings(s: &Settings) -> Vec<SettingPair> {
     }
     if s.webtransport {
         put(WT_SETTING_IDS[0], 1);
+        put(WT_ENABLED, 1);
     }
     pairs
 }
@@ -51,7 +57,9 @@ pub(crate) fn parse_settings(pairs: &[SettingPair]) -> Settings {
             QPACK_BLOCKED_STREAMS => s.qpack_blocked_streams = Some(p.value),
             ENABLE_CONNECT_PROTOCOL => s.enable_connect_protocol = p.value != 0,
             H3_DATAGRAM => s.h3_datagram = p.value != 0,
-            id if WT_SETTING_IDS.contains(&id) => s.webtransport |= p.value != 0,
+            id if id == WT_ENABLED || WT_SETTING_IDS.contains(&id) => {
+                s.webtransport |= p.value != 0
+            }
             // RFC 9114 §7.2.4: unknown ids are ignored.
             _ => {}
         }
@@ -72,10 +80,9 @@ mod tests {
             ..Settings::default()
         };
         let pairs = serialize_settings(&s);
-        assert!(pairs.contains(&SettingPair {
-            id: 0x2b60_3742,
-            value: 1
-        }));
+        for id in [0x2b60_3742, 0x2c7c_f000] {
+            assert!(pairs.contains(&SettingPair { id, value: 1 }));
+        }
         assert_eq!(parse_settings(&pairs), s);
         // the settings Chrome 159 sends: draft-02 WebTransport,
         // both HTTP datagram ids, a grease id
@@ -92,6 +99,19 @@ mod tests {
         let got = parse_settings(&chrome);
         assert!(got.webtransport && got.h3_datagram && !got.enable_connect_protocol);
         assert_eq!(got.qpack_max_table_capacity, Some(0x10000));
+        // the WebTransport settings WebKit 27.2 on macOS sends: the
+        // draft-13 and draft-07 session limits and the draft-13 flow
+        // control, no draft-02 id
+        let safari = [
+            (0x33, 1),
+            (0x14e9_cd29, 1),
+            (0xc671_706a, 1),
+            (0x2b61, 0x80_0000),
+            (0x2b64, 0x64),
+            (0x2b65, 0x64),
+        ]
+        .map(|(id, value)| SettingPair { id, value });
+        assert!(parse_settings(&safari).webtransport);
         // a zero value does not offer anything
         let off = parse_settings(&[SettingPair {
             id: 0x14e9_cd29,

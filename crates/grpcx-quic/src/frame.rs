@@ -10,6 +10,8 @@ use crate::varint::{read_varint, varint_len, write_varint};
 use crate::{Error, StreamId};
 use alloc::vec::Vec;
 
+mod more;
+
 /// One QUIC frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
@@ -234,24 +236,7 @@ fn decode_frame_body(type_: u64, buf: &mut &[u8]) -> Result<Frame, Error> {
             bidi: type_ == 0x16,
             stream_limit: read_varint(buf)?,
         }),
-        0x18 => {
-            let sequence_number = read_varint(buf)?;
-            let retire_prior_to = read_varint(buf)?;
-            let cid_len = read_u8(buf)? as usize;
-            if cid_len > 20 {
-                return Err(Error::BadFrame);
-            }
-            let connection_id = read_take(buf, cid_len)?;
-            let token_bytes = read_take(buf, 16)?;
-            let mut stateless_reset_token = [0u8; 16];
-            stateless_reset_token.copy_from_slice(&token_bytes);
-            Ok(Frame::NewConnectionId {
-                sequence_number,
-                retire_prior_to,
-                connection_id,
-                stateless_reset_token,
-            })
-        }
+        0x18 => more::decode_new_connection_id(buf),
         0x19 => Ok(Frame::RetireConnectionId {
             sequence_number: read_varint(buf)?,
         }),
@@ -263,6 +248,7 @@ fn decode_frame_body(type_: u64, buf: &mut &[u8]) -> Result<Frame, Error> {
         }),
         0x1c | 0x1d => decode_connection_close(type_ == 0x1d, buf),
         0x1e => Ok(Frame::HandshakeDone),
+        0x24 => more::decode_reset_stream_at(buf),
         0x30 => {
             // No length — the rest of the buffer is the datagram.
             let data = buf.to_vec();

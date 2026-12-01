@@ -21,6 +21,10 @@ pub const LOCAL_CID_LEN: usize = 8;
 const ID_ORIGINAL_DCID: u64 = 0x00;
 const ID_INITIAL_SCID: u64 = 0x0f;
 const ID_MAX_DATAGRAM_FRAME_SIZE: u64 = 0x20;
+/// `reset_stream_at` (draft-ietf-quic-reliable-stream-reset),
+/// empty: we take RESET_STREAM_AT frames. WebTransport requires
+/// it of both ends, and WebKit on macOS opens no session without it.
+const ID_RESET_STREAM_AT: u64 = 0x17_f758_6d2c_b571;
 /// Parameters only a server may send (RFC 9000 §18.2):
 /// original_destination_connection_id, stateless_reset_token,
 /// preferred_address, retry_source_connection_id.
@@ -88,6 +92,7 @@ pub(super) fn with_cid_params(
         initial_scid.bytes[..initial_scid.len as usize].to_vec(),
     ));
     add.push((ID_MAX_DATAGRAM_FRAME_SIZE, dgram[..n].to_vec()));
+    add.push((ID_RESET_STREAM_AT, Vec::new()));
     for (id, v) in add {
         if !present.contains(&id) {
             push_entry(&mut params, id, &v);
@@ -163,6 +168,10 @@ mod tests {
             &[2; 8]
         );
         assert!(TransportParams::decode(&p).is_ok());
+        assert_eq!(
+            list.iter().find(|e| e.0 == ID_RESET_STREAM_AT).unwrap().1,
+            &[] as &[u8]
+        );
         let again = with_cid_params(p.clone(), Some(&cid(&[3; 8])), &cid(&[4; 8]));
         assert_eq!(again, p);
         // a zero-length id is a valid value
