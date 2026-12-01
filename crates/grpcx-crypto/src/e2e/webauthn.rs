@@ -11,6 +11,7 @@ use base64_rfc4648::{Alphabet, encode_with};
 const FLAG_UP: u8 = 0x01;
 const FLAG_UV: u8 = 0x04;
 const FLAG_AT: u8 = 0x40;
+const FLAG_ED: u8 = 0x80;
 const AUTH_DATA_MIN: usize = 37;
 
 /// The output of a WebAuthn `get()` call, as the client hands it over.
@@ -37,8 +38,9 @@ pub struct RelyingParty {
 /// Which check an assertion failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebAuthnError {
-    /// `authenticatorData` shorter than 37 bytes, or it carries
-    /// attested credential data (not allowed in an assertion).
+    /// `authenticatorData` shorter than 37 bytes, carrying attested
+    /// credential data (not allowed in an assertion), or with a length
+    /// that does not match its ED (extensions) flag.
     AuthenticatorData,
     /// `rpIdHash` is not SHA-256 of the RP ID.
     RpIdHash,
@@ -88,7 +90,9 @@ pub fn verify_assertion(
         return Err(WebAuthnError::RpIdHash);
     }
     let flags = ad[32];
-    if flags & FLAG_AT != 0 {
+    // without AT, only extensions may follow the 37 fixed bytes
+    let has_extensions = ad.len() > AUTH_DATA_MIN;
+    if flags & FLAG_AT != 0 || (flags & FLAG_ED != 0) != has_extensions {
         return Err(WebAuthnError::AuthenticatorData);
     }
     if flags & FLAG_UP == 0 {

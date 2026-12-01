@@ -17,7 +17,7 @@ fn full_handshake_with_raw_and_der_signatures() {
     table.add_device(b"phone", dev.public, ProofForm::Signature);
     for der in [false, true] {
         let prove = |c: &[u8; 32]| if der { dev.der(c) } else { dev.raw(c) };
-        let (i, r) = run(
+        let (mut i, mut r) = run(
             &rcfg,
             &table,
             full(b"phone", identity_of(&rcfg)),
@@ -35,7 +35,7 @@ fn full_handshake_with_raw_and_der_signatures() {
         assert_eq!(i.session.version(), 1);
         assert_eq!(i.launch.resume_id, r.launch.resume_id);
         assert_eq!(i.launch.key.expose(), r.launch.key.expose());
-        exchange(&i, &r);
+        exchange(&mut i, &mut r);
     }
 }
 
@@ -48,7 +48,7 @@ fn pairing_then_full_then_resume() {
     let id = identity_of(&rcfg);
     let prove = |c: &[u8; 32]| dev.der(c);
 
-    let (i, r) = run(
+    let (mut i, mut r) = run(
         &rcfg,
         &table,
         pair(b"tablet", dev.public, pk, id),
@@ -56,22 +56,23 @@ fn pairing_then_full_then_resume() {
         &mut no_tamper,
     )
     .unwrap();
-    let Verified::Paired { device_id, key } = &r.verified else {
+    let Verified::Paired { device_id, key } = r.verified.clone() else {
         panic!("{:?}", r.verified)
     };
     assert_eq!(device_id, b"tablet");
     assert_eq!(key.public_key, dev.public);
     assert_eq!(i.session.confirmation_code(), r.session.confirmation_code());
     assert!(i.session.confirmation_code() < 1_000_000);
-    exchange(&i, &r);
-    table.add_device(device_id, key.public_key, key.form);
+    exchange(&mut i, &mut r);
+    table.add_device(&device_id, key.public_key, key.form);
 
-    let (i, r) = run(&rcfg, &table, full(b"tablet", id), &prove, &mut no_tamper).unwrap();
+    let (mut i, mut r) = run(&rcfg, &table, full(b"tablet", id), &prove, &mut no_tamper).unwrap();
     table.keep_launch(&r.launch);
-    exchange(&i, &r);
+    exchange(&mut i, &mut r);
 
     let never = |_: &[u8; 32]| -> grpcx_crypto::e2e::DeviceProof { panic!("resume must not sign") };
-    let (i2, r2) = run(&rcfg, &table, resume(&i.launch, id), &never, &mut no_tamper).unwrap();
+    let (mut i2, mut r2) =
+        run(&rcfg, &table, resume(&i.launch, id), &never, &mut no_tamper).unwrap();
     assert_eq!(
         r2.verified,
         Verified::Resumed {
@@ -79,12 +80,12 @@ fn pairing_then_full_then_resume() {
         }
     );
     assert_eq!(i2.launch.resume_id, i.launch.resume_id);
-    exchange(&i2, &r2);
+    exchange(&mut i2, &mut r2);
     // a resume derives fresh traffic keys
     let mut rec = Vec::new();
-    i.session.sealer(0).seal(b"old", &mut rec).unwrap();
+    i.session.sealer(7).unwrap().seal(b"old", &mut rec).unwrap();
     assert_eq!(
-        r2.session.opener(0).open(&mut rec),
+        r2.session.opener(7).open(&mut rec),
         Err(E2eError::BadRecord)
     );
 }
@@ -102,7 +103,7 @@ fn webauthn_device_full_handshake_and_its_checks() {
     );
 
     let ok = |c: &[u8; 32]| dev.webauthn(c, 5, 0x05);
-    let (i, r) = run(&rcfg, &table, full(b"browser", id), &ok, &mut no_tamper).unwrap();
+    let (mut i, mut r) = run(&rcfg, &table, full(b"browser", id), &ok, &mut no_tamper).unwrap();
     assert_eq!(
         r.verified,
         Verified::Device {
@@ -110,7 +111,7 @@ fn webauthn_device_full_handshake_and_its_checks() {
             sign_count: Some(5)
         }
     );
-    exchange(&i, &r);
+    exchange(&mut i, &mut r);
 
     let cases: [(u32, u8, E2eError); 3] = [
         (4, 0x05, E2eError::WebAuthn(WebAuthnError::SignCount)),
@@ -210,6 +211,52 @@ fn pairing_refusals() {
         &mut no_tamper,
     );
     assert_eq!(got.err(), Some(E2eError::BadSignature));
+    // failed attempts leave the offer open
+    assert!(!open.pairing.as_ref().unwrap().is_used());
+
+    // an id already in the device table is not replaced
+    table.add_device(b"t", other.public, ProofForm::Signature);
+    let got = run(
+        &open,
+        &table,
+        pair(b"t", dev.public, [1; 32], id),
+        &prove,
+        &mut no_tamper,
+    );
+    assert_eq!(got.err(), Some(E2eError::DeviceExists));
+
+    // the offer pairs one device; a handshake already past message 2
+    // when it closes is refused too
+    let (late_init, late_m1) =
+        grpcx_crypto::e2e::Initiator::start(pair(b"u2", dev.public, [1; 32], id)).unwrap();
+    let (late_resp, late_m2) = grpcx_crypto::e2e::Responder::accept(&open, &late_m1).unwrap();
+    run(
+        &open,
+        &table,
+        pair(b"u1", dev.public, [1; 32], id),
+        &prove,
+        &mut no_tamper,
+    )
+    .unwrap();
+    assert!(open.pairing.as_ref().unwrap().is_used());
+    let grpcx_crypto::e2e::AfterHello::NeedProof(req) = late_init.on_hello(&late_m2).unwrap()
+    else {
+        panic!("pairing needs a proof")
+    };
+    let proof = prove(req.challenge());
+    let late = req.finish(proof).unwrap();
+    assert_eq!(
+        late_resp.finish(&open, &table, &late.msg3).err(),
+        Some(E2eError::Mode)
+    );
+    let again = run(
+        &open,
+        &table,
+        pair(b"u3", dev.public, [1; 32], id),
+        &prove,
+        &mut no_tamper,
+    );
+    assert_eq!(again.err(), Some(E2eError::Mode));
 }
 
 fn versions(i: VersionRange, r: VersionRange) -> Result<u16, E2eError> {

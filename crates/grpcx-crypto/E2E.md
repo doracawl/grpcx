@@ -13,7 +13,7 @@ design can be reviewed without reading the code.
 | Responder | Ed25519 identity key `IK_R` | signs the transcript in message 2 |
 | Initiator | ECDSA P-256 device key `DK` (may stay inside a hardware store) | signs the challenge in message 3, directly or inside a WebAuthn assertion |
 | Both | X25519 ephemeral keys `e_I`, `e_R`, one per handshake | the only Diffie-Hellman input |
-| Both, pairing only | 32-byte pairing key `PK` from an out-of-band pairing code | mixed into the handshake secret and MACs the transcript |
+| Both, pairing only | 32-byte pairing key `PK` from an out-of-band pairing code | the handshake secret's HKDF salt; `Expand(PK, "pair mac", "")` MACs the transcript |
 | Both | 32-byte launch key `LK` from a full or pairing handshake | MACs the transcript of a resume handshake |
 
 The initiator knows `IK_R`'s public key in advance (from the pairing
@@ -41,7 +41,8 @@ device table, or learns it during pairing.
 
 `[min, cur]` is the initiator's version range. `pairing = 1` asks to
 pair and makes the responder mix `PK` into the handshake secret; the
-responder refuses it when it has no open pairing offer.
+responder refuses it when it has no open pairing offer (none, or one a
+device has already paired with).
 
 ## Message 2, responder → initiator, 215 bytes
 
@@ -106,7 +107,8 @@ proof      = 0x00 | r||s (64)                  ECDSA-P256-SHA256 over challenge 
            | 0x02 | len u16 | authenticatorData (<= 1024)
                   | len u16 | clientDataJSON (<= 2048)
                   | len u8 | DER signature     WebAuthn assertion whose challenge is `challenge`
-pair_mac   = MAC(PK, "pair",   H(T || body3 up to the end of proof))
+K_pair     = Expand(PK, "pair mac", "")
+pair_mac   = MAC(K_pair, "pair", H(T || body3 up to the end of proof))
 resume_mac = MAC(LK, "resume", H(T || prefix))
 finished_I = MAC(fin_I, "finished", H(T || body3 without finished_I))
 ```
@@ -125,11 +127,20 @@ then
 - full: the device id is in the device table; the proof form matches
   the recorded one (signature or WebAuthn); the signature verifies with
   the recorded key, or the WebAuthn assertion passes every check below;
-- pair: `pair_mac` with `PK`; the proof verifies with the `DK pub`
-  carried in the message (proof of possession);
+- pair: the pairing offer is still open; `pair_mac` with `K_pair`;
+  the device id is not in the device table (a pairing never replaces a
+  recorded device); the proof verifies with the `DK pub` carried in
+  the message (proof of possession); then the offer closes, atomically,
+  so of two pairing handshakes in flight with one key only the first
+  to get here succeeds. A failed attempt leaves the offer open;
 - resume: `resume_id` names a live launch; `resume_mac` with its `LK`.
 
 The responder must not send application data before these pass.
+Each failed check has its own error for the operator's log, but the
+peer must get one generic refusal (or a closed connection): someone
+who knows `IK_R` could otherwise tell an unknown device id
+(`UnknownDevice`) from a known one with a bad proof (`BadSignature`,
+`Mode`) and list the device ids.
 
 ### WebAuthn checks (WebAuthn Level 3 §7.2)
 
@@ -138,7 +149,9 @@ The responder must not send application data before these pass.
 of `challenge`; `origin` is one of the configured origins;
 `crossOrigin` is absent or false; `topOrigin` is absent;
 `authenticatorData` is at least 37 bytes, its `rpIdHash` is
-`H(rp id)`, the AT flag is clear, UP and UV are set; when the stored
+`H(rp id)`, the AT flag is clear, the ED flag is set exactly when
+bytes follow the 37 fixed ones (so with ED clear it is exactly 37
+bytes), UP and UV are set; when the stored
 or the new signature counter is non-zero, the new one is greater; the
 DER signature verifies over `authenticatorData || H(clientDataJSON)`
 with the credential key. The new counter is returned for the caller
@@ -170,24 +183,48 @@ Per direction and per stream id `s` (u32):
 ```
 K_0       = Expand(k_dir_app, "stream", s)
 K_{g+1}   = Expand(K_g, "rekey", "")           K_g zeroed once K_{g+1} is installed
+K_end     = Expand(k_dir_app, "stream end", s) kept for the stream's life
 record    = counter u64 | ciphertext | tag (16)
 nonce     = s u32 | counter u64
-aad       = counter u64
+aad       = counter u64 | prev u64
+prev      = counter of the previous record on this stream and
+            direction, u64::MAX (2^64 - 1) for the first
 generation of a counter = counter >> 24
 ```
 
+- A session hands out one sealer per stream id and direction; asking
+  again for the same stream is refused (`StreamInUse`), since a second
+  sealer would start from `K_0` and counter 0 again and reuse nonces.
 - The sender's counter starts at 0 and only increases. After 2^24
-  records under one key, or one hour, it moves to the first counter of
-  the next generation and derives the next key. The receiver learns of
-  every key change from the counter alone.
+  records under one key, or one hour after the key sealed its first
+  record, it moves to the first counter of the next generation and
+  derives the next key. The receiver learns of every key change from
+  the counter alone. A sender whose key has sealed records retires it
+  at the hour even without sending (`rekey_if_due`, at
+  `rekey_deadline`); a key that has sealed nothing is never retired,
+  so the sender is at most one generation ahead of its last record.
+- The receiver builds `prev` from its own last accepted counter, not
+  from the record, so every record authenticates the one before it: a
+  relay that drops a record in the middle, or the last records before
+  a generation jump, makes the next record fail authentication.
 - The receiver accepts a record only if its counter is greater than
   the last accepted one and its generation is the current one or the
   next; a next-generation key is installed only after a record under
-  it authenticates. A refused record changes no state, but it ends the
-  stream: records are never retransmitted, so the sender has spent that
-  counter (and possibly moved to the next key), and a later record may
-  then skip a generation. Replayed, reordered or generation-skipping
-  records are refused.
+  it authenticates. A receiver retires its key `1 h + 10 min` after
+  the key opened its first record (`rekey_if_due`): the sender started
+  that key no later, so it has moved on; a record sealed under the old
+  key that arrives more than 10 minutes late is then refused.
+- A refused record changes no state, but it ends the stream: records
+  are never retransmitted, so the sender has spent that counter (and
+  possibly moved to the next key).
+- **End of stream.** The record layer cannot tell a stream the relay
+  cut short from one that ended, unless the sender says so: the
+  end-of-stream record has counter `u64::MAX` (never used for data),
+  no payload, and is sealed under `K_end` with `aad = u64::MAX | prev`,
+  so it opens in any generation and proves the last data record's
+  counter. After it the sealer and the opener refuse everything
+  (`Ended`). A caller treats a transport that closes before
+  `RecordOpener::is_ended` as an abnormal end.
 - Framing records on the transport is the caller's job.
 
 ## What the relay learns
@@ -204,5 +241,10 @@ resume id.
   key can live in hardware.
 - Secrets this module holds are zeroed on drop. Copies inside the
   AEAD and HMAC implementations are not under its control.
-- The pairing key is single-use by convention: the caller closes the
-  pairing offer after one pairing handshake completes.
+- A `PairingOffer` pairs one device per responder process. A caller
+  that runs several responders over one pairing key, or whose device
+  table can change between the responder's lookup and recording the
+  new device, must close the offer and refuse an existing device id
+  itself.
+- `K_end` is not rotated, so the end-of-stream record carries no
+  payload.

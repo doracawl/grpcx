@@ -2,7 +2,8 @@
 
 use super::proof::DeviceProof;
 use super::schedule::{
-    HandshakeKeys, LaunchTicket, Role, Session, mac, open_body, seal_body, sha256, signed_message,
+    HandshakeKeys, LaunchTicket, Role, Session, mac, open_body, pair_mac_key, seal_body, sha256,
+    signed_message,
 };
 use super::wire::{
     BODY2_LEN, KIND_FULL, KIND_PAIR, KIND_RESUME, MSG2_HEADER_LEN, MSG2_LEN, MSG3, Msg1,
@@ -226,7 +227,7 @@ impl ProofRequest {
         let mut mid = *self.state;
         proof.encode(&mut mid.body)?;
         if let InitiatorMode::Pair { pairing_key, .. } = &mid.config.mode {
-            let tag = mac(pairing_key.expose(), b"pair", &mid.th());
+            let tag = mac(pair_mac_key(pairing_key).expose(), b"pair", &mid.th());
             mid.body.extend_from_slice(&tag);
         }
         mid.finish()

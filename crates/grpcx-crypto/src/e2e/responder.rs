@@ -1,8 +1,10 @@
 //! The responder (identity holder) side of the handshake.
 
+use super::pairing::PairingOffer;
 use super::proof::DeviceProof;
 use super::schedule::{
-    HandshakeKeys, Role, Session, mac, mac_verify, open_body, seal_body, sha256, signed_message,
+    HandshakeKeys, Role, Session, mac, mac_verify, open_body, pair_mac_key, seal_body, sha256,
+    signed_message,
 };
 use super::webauthn::{RelyingParty, verify_assertion};
 use super::wire::{
@@ -20,8 +22,8 @@ pub struct ResponderConfig {
     pub identity: Ed25519KeyPair,
     /// The versions this responder speaks.
     pub versions: VersionRange,
-    /// The pairing key of the one open pairing offer, if any.
-    pub pairing_key: Option<Secret32>,
+    /// The one pairing offer, if any; it closes when a device pairs.
+    pub pairing: Option<PairingOffer>,
     /// The relying party WebAuthn proofs must be for; without it a
     /// WebAuthn proof is refused.
     pub relying_party: Option<RelyingParty>,
@@ -78,7 +80,12 @@ pub enum Verified {
         /// The new WebAuthn counter to store, for WebAuthn devices.
         sign_count: Option<u32>,
     },
-    /// A new device completed pairing; record it.
+    /// A new device completed pairing; record it. The offer is now
+    /// closed, and the device id was not in the device table when the
+    /// handshake finished. A caller whose table can change between
+    /// [`Devices::device`] and recording the device (several
+    /// responders over one table) must still refuse an id that exists
+    /// by then, rather than replace that device's key.
     Paired {
         /// The id it asked for.
         device_id: Vec<u8>,
@@ -121,7 +128,8 @@ impl Responder {
     /// open offer.
     pub fn accept(config: &ResponderConfig, msg1: &[u8]) -> Result<(Self, Vec<u8>), E2eError> {
         let m1 = Msg1::parse(msg1)?;
-        if m1.pairing && config.pairing_key.is_none() {
+        let offer_key = config.pairing.as_ref().and_then(PairingOffer::key);
+        if m1.pairing && offer_key.is_none() {
             return Err(E2eError::Mode);
         }
         let chosen = config
@@ -144,11 +152,7 @@ impl Responder {
         if dh.iter().all(|&b| b == 0) {
             return Err(E2eError::Malformed);
         }
-        let psk = if m1.pairing {
-            config.pairing_key.as_ref()
-        } else {
-            None
-        };
+        let psk = if m1.pairing { offer_key } else { None };
         let keys = HandshakeKeys::derive(&dh, psk, &sha256(&[msg1, &hdr]));
         super::zero(&mut dh);
 
@@ -188,7 +192,12 @@ impl Responder {
     ///
     /// # Errors
     /// The first failed check; the handshake is then dead and nothing
-    /// may be sent on it.
+    /// may be sent on it. The variants tell the responder's operator
+    /// why; they must not reach the peer. A peer that learns
+    /// [`E2eError::UnknownDevice`] apart from
+    /// [`E2eError::BadSignature`] or [`E2eError::Mode`] can test
+    /// which device ids exist, so answer every failure with one
+    /// generic refusal, or just close.
     pub fn finish(
         self,
         config: &ResponderConfig,
@@ -271,9 +280,14 @@ impl Responder {
                 proof,
                 pair_mac,
             } => {
-                let pairing_key = config.pairing_key.as_ref().filter(|_| self.pairing);
-                let pairing_key = pairing_key.ok_or(E2eError::Mode)?;
-                mac_verify(pairing_key.expose(), b"pair", th_proof, &pair_mac)?;
+                let offer = config.pairing.as_ref().filter(|_| self.pairing);
+                let offer = offer.ok_or(E2eError::Mode)?;
+                let pairing_key = offer.key().ok_or(E2eError::Mode)?;
+                let mac_key = pair_mac_key(pairing_key);
+                mac_verify(mac_key.expose(), b"pair", th_proof, &pair_mac)?;
+                if devices.device(&device_id).is_some() {
+                    return Err(E2eError::DeviceExists);
+                }
                 let form = match proof {
                     DeviceProof::WebAuthn(_) => ProofForm::WebAuthn { sign_count: 0 },
                     _ => ProofForm::Signature,
@@ -281,6 +295,9 @@ impl Responder {
                 let mut key = DeviceKey { public_key, form };
                 if let Some(count) = check_proof(config, &key, &proof, challenge)? {
                     key.form = ProofForm::WebAuthn { sign_count: count };
+                }
+                if !offer.close() {
+                    return Err(E2eError::Mode);
                 }
                 (Verified::Paired { device_id, key }, None)
             }

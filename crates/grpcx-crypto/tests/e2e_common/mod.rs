@@ -5,8 +5,9 @@
 
 use grpcx_crypto::e2e::{
     AfterHello, DeviceKey, DeviceProof, Devices, E2eError, Initiator, InitiatorConfig,
-    InitiatorDone, InitiatorMode, LaunchRecord, LaunchTicket, ProofForm, RelyingParty, Responder,
-    ResponderConfig, ResponderDone, Secret32, VersionRange, WebAuthnAssertion,
+    InitiatorDone, InitiatorMode, LaunchRecord, LaunchTicket, PairingOffer, ProofForm,
+    RelyingParty, Responder, ResponderConfig, ResponderDone, Secret32, VersionRange,
+    WebAuthnAssertion,
 };
 use grpcx_crypto::{EcdsaP256, Ed25519KeyPair, Hash, Sha256, Sig};
 use std::cell::RefCell;
@@ -20,7 +21,7 @@ pub fn responder_config(pairing_key: Option<[u8; 32]>) -> ResponderConfig {
     ResponderConfig {
         identity: Ed25519KeyPair::from_seed(&[0x11; 32]).unwrap(),
         versions: V1,
-        pairing_key: pairing_key.map(Secret32::from_bytes),
+        pairing: pairing_key.map(|k| PairingOffer::new(Secret32::from_bytes(k))),
         relying_party: Some(RelyingParty {
             rp_id: RP_ID.into(),
             origins: vec![ORIGIN.into()],
@@ -190,13 +191,13 @@ pub fn run(
 pub fn no_tamper(_: Msg, _: &mut Vec<u8>) {}
 
 /// Check both directions of a session carry records.
-pub fn exchange(i: &InitiatorDone, r: &ResponderDone) {
+pub fn exchange(i: &mut InitiatorDone, r: &mut ResponderDone) {
     for stream in [0u32, 1] {
-        let (mut s, mut o) = (i.session.sealer(stream), r.session.opener(stream));
+        let (mut s, mut o) = (i.session.sealer(stream).unwrap(), r.session.opener(stream));
         let mut rec = Vec::new();
         s.seal(b"from the device", &mut rec).unwrap();
         assert_eq!(o.open(&mut rec).unwrap(), b"from the device");
-        let (mut s, mut o) = (r.session.sealer(stream), i.session.opener(stream));
+        let (mut s, mut o) = (r.session.sealer(stream).unwrap(), i.session.opener(stream));
         let mut rec = Vec::new();
         s.seal(b"from the host", &mut rec).unwrap();
         assert_eq!(o.open(&mut rec).unwrap(), b"from the host");

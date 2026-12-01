@@ -22,6 +22,7 @@
 
 mod initiator;
 pub(crate) mod json;
+mod pairing;
 mod proof;
 mod record;
 mod responder;
@@ -32,9 +33,11 @@ pub(crate) mod wire;
 pub use initiator::{
     AfterHello, Initiator, InitiatorConfig, InitiatorDone, InitiatorMode, ProofRequest,
 };
+pub use pairing::PairingOffer;
 pub use proof::DeviceProof;
 pub use record::{
-    MAX_RECORD_AGE, RECORD_HEADER_LEN, RECORD_OVERHEAD, RECORDS_PER_KEY, RecordOpener, RecordSealer,
+    MAX_RECORD_AGE, OPENER_KEY_GRACE, RECORD_HEADER_LEN, RECORD_OVERHEAD, RECORDS_PER_KEY,
+    RecordOpener, RecordSealer,
 };
 pub use responder::{
     DeviceKey, Devices, LaunchRecord, ProofForm, Responder, ResponderConfig, ResponderDone,
@@ -89,6 +92,9 @@ pub enum E2eError {
     Mode,
     /// The device id is not in the device table.
     UnknownDevice,
+    /// A pairing handshake asked for a device id already in the
+    /// device table.
+    DeviceExists,
     /// The resume id is not a live launch.
     UnknownLaunch,
     /// A WebAuthn assertion failed a check.
@@ -100,6 +106,11 @@ pub enum E2eError {
     BadRecord,
     /// The counter space is used up; start a new session.
     Exhausted,
+    /// The stream has ended: its end-of-stream record was sealed or
+    /// opened.
+    Ended,
+    /// A sealer for this stream was already handed out.
+    StreamInUse,
     /// The randomness source or a primitive failed.
     Internal,
 }

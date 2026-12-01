@@ -5,6 +5,7 @@ use super::record::{RecordOpener, RecordSealer};
 use super::{E2eError, LABEL_PREFIX, zero};
 use crate::secret::Secret32;
 use crate::{Aead, ChaCha20Poly1305, Hash, Hkdf, Hmac, Sha256};
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 pub(crate) fn sha256(parts: &[&[u8]]) -> [u8; 32] {
@@ -95,6 +96,12 @@ impl HandshakeKeys {
     }
 }
 
+/// The key `pair_mac` is made with, so the pairing key is not used
+/// both as the handshake's HKDF salt and directly as an HMAC key.
+pub(crate) fn pair_mac_key(pairing_key: &Secret32) -> Secret32 {
+    expand32(pairing_key.expose(), b"pair mac", &[])
+}
+
 /// Seal or open one handshake body; each handshake key is used for
 /// exactly one message, so the nonce is all zeros.
 pub(crate) fn seal_body(key: &Secret32, aad: &[u8], body: &[u8], out: &mut Vec<u8>) {
@@ -154,6 +161,8 @@ pub struct Session {
     i2r: Secret32,
     r2i: Secret32,
     exporter: Secret32,
+    /// Streams a sealer was handed out for.
+    sealed_streams: BTreeSet<u32>,
 }
 
 /// The secrets a completed handshake hands on.
@@ -182,6 +191,7 @@ impl Session {
                 i2r: expand32(m, b"traffic i2r", &[]),
                 r2i: expand32(m, b"traffic r2i", &[]),
                 exporter: expand32(m, b"exporter", &[]),
+                sealed_streams: BTreeSet::new(),
             },
             launch: LaunchTicket {
                 resume_id,
@@ -214,14 +224,21 @@ impl Session {
         }
     }
 
-    /// A sealer for records this end sends on `stream`. Create one per
-    /// stream and keep it for the stream's life: a second sealer for
-    /// the same stream would reuse nonces.
-    pub fn sealer(&self, stream: u32) -> RecordSealer {
-        RecordSealer::new(self.send_secret(), stream)
+    /// The sealer for records this end sends on `stream`; there is one
+    /// per stream for the session's life, since a second would start
+    /// the same key and counters again and reuse nonces.
+    ///
+    /// # Errors
+    /// [`E2eError::StreamInUse`] when `stream` already has a sealer.
+    pub fn sealer(&mut self, stream: u32) -> Result<RecordSealer, E2eError> {
+        if !self.sealed_streams.insert(stream) {
+            return Err(E2eError::StreamInUse);
+        }
+        Ok(RecordSealer::new(self.send_secret(), stream))
     }
 
-    /// An opener for records the peer sends on `stream`.
+    /// An opener for records the peer sends on `stream`. Keep one per
+    /// stream: a second opener accepts the stream's records again.
     pub fn opener(&self, stream: u32) -> RecordOpener {
         RecordOpener::new(self.recv_secret(), stream)
     }

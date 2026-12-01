@@ -235,6 +235,27 @@ fn webauthn_w3c_vector_fails_each_check_when_altered() {
         check(&rp, &challenge, &bad, 0),
         Err(WebAuthnError::AuthenticatorData)
     );
+    // with AT and ED clear the data is exactly 37 bytes; ED set needs
+    // extension bytes after them
+    let mut bad = a.clone();
+    bad.authenticator_data.push(0xa0);
+    assert_eq!(
+        check(&rp, &challenge, &bad, 0),
+        Err(WebAuthnError::AuthenticatorData)
+    );
+    let mut bad = a.clone();
+    bad.authenticator_data[32] |= 0x80;
+    assert_eq!(
+        check(&rp, &challenge, &bad, 0),
+        Err(WebAuthnError::AuthenticatorData)
+    );
+    // ED set with extension bytes passes the layout check (and then
+    // fails only the signature, which covered other bytes)
+    bad.authenticator_data.push(0xa0);
+    assert_eq!(
+        check(&rp, &challenge, &bad, 0),
+        Err(WebAuthnError::Signature)
+    );
     let mut bad = a.clone();
     bad.client_data_json = br#"{"type":"webauthn.create","challenge":"x","origin":"y"}"#.to_vec();
     assert_eq!(check(&rp, &challenge, &bad, 0), Err(WebAuthnError::Type));

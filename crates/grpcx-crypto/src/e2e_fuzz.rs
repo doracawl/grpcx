@@ -5,8 +5,8 @@
 use crate::e2e::wire::Body3;
 use crate::e2e::{
     AfterHello, DeviceKey, DeviceProof, Devices, Initiator, InitiatorConfig, InitiatorMode,
-    LaunchRecord, ProofForm, RecordOpener, RecordSealer, RelyingParty, Responder, ResponderConfig,
-    VersionRange, WebAuthnAssertion, json, verify_assertion,
+    LaunchRecord, PairingOffer, ProofForm, RecordOpener, RecordSealer, RelyingParty, Responder,
+    ResponderConfig, VersionRange, WebAuthnAssertion, json, verify_assertion,
 };
 use crate::secret::Secret32;
 use crate::{EcdsaP256, Ed25519KeyPair, Sig};
@@ -31,7 +31,7 @@ fn fixture() -> &'static Fixture {
             responder: ResponderConfig {
                 identity: Ed25519KeyPair::from_seed(&[0x42; 32]).expect("seed"),
                 versions: VersionRange { min: 1, cur: 2 },
-                pairing_key: Some(Secret32::from_bytes([0x24; 32])),
+                pairing: Some(PairingOffer::new(Secret32::from_bytes([0x24; 32]))),
                 relying_party: Some(RelyingParty {
                     rp_id: "rp.example".into(),
                     origins: alloc::vec!["https://rp.example".into()],
@@ -164,12 +164,15 @@ fn webauthn(f: &Fixture, rest: &[u8]) {
     let _ = verify_assertion(rp, &f.device_public, &[7; 32], &a, 0, true);
 }
 
-/// A script of records over one stream: each step either opens an
-/// arbitrary record, or seals a valid one (at a clock offset from the
-/// input, so key changes happen), optionally corrupts it, and opens
-/// it. Valid records in order must always open. A corrupted record
-/// ends the script: the sealer has used its counter (and maybe moved to
-/// a new key), so the stream cannot go on, as on a real transport.
+/// A script of records over one stream; each step is `op, len, b`
+/// followed by `len` payload bytes. Ops: open an arbitrary record;
+/// seal a record (the clock moves on `b` minutes first, so time-driven
+/// key changes happen) and open it, optionally corrupted; seal one and
+/// drop it; let the sealer or the opener retire an old key; seal the
+/// end-of-stream record. Valid records in order must always open. A
+/// corrupted record, or the record after a dropped one, must be
+/// refused and ends the script: the sealer has used its counter, so
+/// the stream cannot go on, as on a real transport.
 pub fn drive_e2e_record(data: &[u8]) {
     let dir = Secret32::from_bytes([9; 32]);
     let mut sealer = RecordSealer::new(&dir, 1);
@@ -177,6 +180,7 @@ pub fn drive_e2e_record(data: &[u8]) {
     let t0 = Instant::now();
     let mut clock = Duration::ZERO;
     let mut out = Vec::new();
+    let mut dropped = false;
     let mut i = 0;
     while i + 3 <= data.len() {
         let (op, a, b) = (data[i], data[i + 1], data[i + 2]);
@@ -184,29 +188,56 @@ pub fn drive_e2e_record(data: &[u8]) {
         let n = usize::from(a).min(data.len() - i);
         let chunk = &data[i..i + n];
         i += n;
-        match op % 3 {
+        clock += Duration::from_secs(u64::from(b) * 60);
+        let now = t0 + clock;
+        match op % 7 {
             0 => {
                 let mut rec = chunk.to_vec();
-                let _ = opener.open(&mut rec);
+                let _ = opener.open_at(now, &mut rec);
             }
-            _ => {
-                clock += Duration::from_secs(u64::from(b) * 60);
+            3 => {
                 out.clear();
-                if sealer.seal_at(t0 + clock, chunk, &mut out).is_err() {
+                if sealer.seal_at(now, chunk, &mut out).is_err() {
                     return;
                 }
-                let corrupt = op % 3 == 2 && n > 0;
+                dropped = true;
+            }
+            4 => {
+                if sealer.rekey_if_due(now).is_err() {
+                    return;
+                }
+            }
+            5 => {
+                opener.rekey_if_due(now);
+            }
+            6 => {
+                out.clear();
+                sealer.seal_end(&mut out).expect("first end record");
+                let got = opener.open_at(now, &mut out).map(<[u8]>::is_empty);
+                if dropped {
+                    assert!(got.is_err(), "end record after a dropped one accepted");
+                } else {
+                    assert_eq!(got, Ok(true), "valid end record refused");
+                    assert!(opener.is_ended());
+                }
+                return;
+            }
+            _ => {
+                out.clear();
+                if sealer.seal_at(now, chunk, &mut out).is_err() {
+                    return;
+                }
+                let corrupt = op % 7 == 2 && n > 0;
                 if corrupt {
                     let at = usize::from(b) % out.len();
                     out[at] ^= 0x5a;
                 }
-                let got = opener.open(&mut out).map(|p| p == chunk);
-                if corrupt {
-                    assert!(got.is_err(), "corrupted record accepted");
+                let got = opener.open_at(now, &mut out).map(|p| p == chunk);
+                if corrupt || dropped {
+                    assert!(got.is_err(), "corrupted or out-of-sequence record accepted");
                     return;
-                } else {
-                    assert_eq!(got, Ok(true), "valid record refused");
                 }
+                assert_eq!(got, Ok(true), "valid record refused");
             }
         }
     }
@@ -231,5 +262,14 @@ mod tests {
         drive_e2e_record(&[1, 4, 200, 1, 2, 3, 4, 2, 4, 9, 1, 2, 3, 4]);
         // a corrupted record after a time-driven key change, then another
         drive_e2e_record(&[10, 0, 0, 47, 2, 62, 8, 0, 10, 4, 207, 0]);
+        // a dropped record, then one that must be refused
+        drive_e2e_record(&[3, 0, 0, 1, 0, 0]);
+        drive_e2e_record(&[1, 1, 0, 9, 3, 0, 0, 6, 0, 0]);
+        // records then the end record
+        drive_e2e_record(&[1, 1, 0, 9, 6, 0, 0]);
+        // the opener retires its key while the sender is idle
+        drive_e2e_record(&[1, 0, 0, 5, 0, 70, 1, 0, 0, 6, 0, 0]);
+        // the sealer retires its key while idle, then the opener
+        drive_e2e_record(&[1, 0, 0, 4, 0, 60, 5, 0, 10, 1, 0, 0, 1, 0, 90, 6, 0, 0]);
     }
 }
