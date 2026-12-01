@@ -4,7 +4,7 @@
 //! (the client's sends stall). Prints the process RSS every 10 s
 //! and, at the end, first / last / max and the messages echoed.
 //!
-//! `cargo run --release -p grpcx --example stream_soak -- <h3|ws> <seconds>`
+//! `cargo run --release -p grpcx --example stream_soak -- <h3|ws> <seconds> [nostall]`
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -144,15 +144,22 @@ fn main() {
     let ch = Arc::new(connect(&kind, &addr, &client_tls));
 
     // a call the client never reads, and one the server never reads
-    let (_flood_tx, _flood_rx) = ch.open(&method("Flood"), &Metadata::default()).unwrap();
-    let (stuck_tx, _stuck_rx) = ch.open(&method("Stuck"), &Metadata::default()).unwrap();
+    // (`nostall` leaves both out)
+    let stalls = args.get(3).is_none_or(|a| a != "nostall");
     let stuck_sent = Arc::new(AtomicU64::new(0));
-    let ss = Arc::clone(&stuck_sent);
-    std::thread::spawn(move || {
-        while stuck_tx.blocking_send(&[3u8; MSG]).is_ok() {
-            ss.fetch_add(1, Ordering::Relaxed);
-        }
-    });
+    let mut _flood = None;
+    let mut _stuck_rx = None;
+    if stalls {
+        _flood = Some(ch.open(&method("Flood"), &Metadata::default()).unwrap());
+        let (stuck_tx, stuck_rx) = ch.open(&method("Stuck"), &Metadata::default()).unwrap();
+        _stuck_rx = Some(stuck_rx);
+        let ss = Arc::clone(&stuck_sent);
+        std::thread::spawn(move || {
+            while stuck_tx.blocking_send(&[3u8; MSG]).is_ok() {
+                ss.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    }
 
     let (tx, rx) = ch.open(&method("Echo"), &Metadata::default()).unwrap();
     let echoed = Arc::new(AtomicU64::new(0));
