@@ -39,8 +39,14 @@ pipelines or the v2 wire pipelines transparently.
 - `DatagramTransport::send_queued` / `flush`: queue bytes the socket
   does not take now instead of waiting (TCP and TLS implement them).
 - `grpcx-h3`: `set_request_body_cap`, `request_send_capacity`,
-  `raw_send_capacity`, `peek_headers`, `request_exists`.
-- `Server::connection_wakeups`; example `stream_soak`.
+  `raw_send_capacity`, `peek_headers`, `request_exists`,
+  `unparsed_request_bytes`.
+- `grpcx-ws`: `decode_frame_max` (refuses a frame by its declared
+  length, before the payload arrives) and
+  `Reassembler::with_max_message` (refuses a message that grows past
+  the limit over continuation frames), both with `PayloadTooLarge`.
+- `Server::connection_wakeups`, `Server::set_max_send_stall`; example
+  `stream_soak`.
 
 ### Changed (streaming)
 - Server connection tasks (h3, WebTransport, ws-mux, tcp-mux, h2c) no
@@ -62,20 +68,33 @@ pipelines or the v2 wire pipelines transparently.
   fails after 30 s without progress (it retried with yields, up to four
   million times, inside a runtime worker). A TLS server's handshake
   queues its writes the same way instead of waiting for socket room.
+  One round reads at most 1 MiB before it dispatches and produces at
+  most what is left below the 1 MiB queue limit (ws-mux streaming
+  calls take turns at that room), and a connection whose full queue
+  does not shrink for 30 s (`Server::set_max_send_stall`) is closed,
+  so a peer that neither reads nor writes no longer holds it.
 - ws-mux limits: a server keeps state only for streams a `HEADERS`
   opened, at most 1024 streams and calls per link, and answers a
-  `HEADERS` for an id already used with `RST`. On a link without
+  `HEADERS` for an id already used with `RST`. It takes WebSocket
+  messages of at most 4 MiB + 16 bytes (one mux frame), whole or
+  fragmented; a frame header declaring more, or fragments adding up to
+  more, close the link with 1009 before the bytes are buffered. On a link without
   windows the unread request bytes of a link's calls and the request
-  bodies waiting for their call are capped at 32 MiB together; on any
-  link a plain service collects at most 4 MiB of requests per call,
-  and the plain calls collecting on a windowed link at most 32 MiB
-  together (windowed streaming calls are bounded by their windows and
-  do not count). Past a limit the stream ends with
+  bodies waiting for their call are capped at 16 MiB together, and one
+  waiting body at 4 MiB (a plain call's whole request body waits there
+  until its END, counted with each message's 5-byte prefix); on a
+  windowed link a plain service collects at most 4 MiB of request
+  messages per call, and the plain calls collecting there at most
+  16 MiB together (windowed streaming calls are bounded by their
+  windows and do not count). Past a limit the stream ends with
   `RESOURCE_EXHAUSTED`.
 - `grpcx-h3`: a request body cap counts the stream's unparsed bytes
   too, and DATA payload moves to the body as it arrives, so a DATA
   frame larger than the cap no longer waits whole in the reassembly
-  buffer.
+  buffer. Frames of other types than DATA and HEADERS on a request
+  stream (reserved types included) are dropped as they arrive instead
+  of being buffered whole, and with a body cap set a HEADERS frame
+  declaring more than the cap is a connection error (`BadFrame`).
 
 ### Added (WebTransport)
 - `transport-wt` feature (default): `serve_wt_until(addr, tls, path,
