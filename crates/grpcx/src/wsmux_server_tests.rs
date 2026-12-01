@@ -121,7 +121,7 @@ fn unwindowed_request_bodies_share_the_link_budget() {
     let mut conn = unwindowed();
     let chunk = alloc::vec![0u8; 64 * 1024];
     let mut answered = 0;
-    for i in 0..40u32 {
+    for i in 0..80u32 {
         conn.pump(Some(&headers(2 * i + 1))).unwrap();
         for _ in 0..8 {
             let out = conn

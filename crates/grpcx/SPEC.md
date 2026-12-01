@@ -203,7 +203,7 @@ per-stream flow control on the link, in both directions:
 Without the subprotocol neither side sends `WINDOW`; a stalled
 reader then holds back nothing but its own buffers, and an
 implementation bounds what it holds on its own. grpcx holds at
-most 16 MiB of unread request bytes for all streams of one link
+most 32 MiB of unread request bytes for all streams of one link
 together, request bodies waiting for their call included (and at
 most 4 MiB a plain, non-streaming call collects before it
 answers); a stream whose data would pass that ends with

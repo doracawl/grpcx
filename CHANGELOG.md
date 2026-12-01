@@ -66,9 +66,9 @@ pipelines or the v2 wire pipelines transparently.
   opened, at most 1024 streams and calls per link, and answers a
   `HEADERS` for an id already used with `RST`. On a link without
   windows the unread request bytes of a link's calls and the request
-  bodies waiting for their call are capped at 16 MiB together; on any
+  bodies waiting for their call are capped at 32 MiB together; on any
   link a plain service collects at most 4 MiB of requests per call,
-  and the plain calls collecting on a windowed link at most 16 MiB
+  and the plain calls collecting on a windowed link at most 32 MiB
   together (windowed streaming calls are bounded by their windows and
   do not count). Past a limit the stream ends with
   `RESOURCE_EXHAUSTED`.

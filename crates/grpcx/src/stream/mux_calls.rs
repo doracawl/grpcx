@@ -19,8 +19,10 @@ const UNWINDOWED_ROUND: usize = 256 * 1024;
 /// call on a link without windows fails rather than add more.
 /// Plain calls collecting their requests count in on both kinds
 /// of link, as do request bodies a server holds before their
-/// call starts on a link without windows.
-pub(crate) const LINK_BUDGET: usize = 16 << 20;
+/// call starts on a link without windows: a plain call's whole
+/// request body waits there, and a 16 MiB one with its framing
+/// has to fit.
+pub(crate) const LINK_BUDGET: usize = 32 << 20;
 
 #[derive(Default)]
 pub(crate) struct MuxCalls {
