@@ -19,6 +19,33 @@ transports carrying wire format v2, plus a `RpcChannel` trait that
 lets generated client stubs ride either the existing v1 mux-frame
 pipelines or the v2 wire pipelines transparently.
 
+### Added (streaming)
+- Message-by-message streaming with backpressure on `grpcx/h3`,
+  WebTransport and `grpcx/ws-mux`: `StreamingService` (registered with
+  `Server::register_streaming`) runs each call's handler as a task with
+  a `StreamTx` / `StreamRx` pair; `StreamChannel::connect_h3` /
+  `connect_ws_mux` open client calls the same way. A send waits while
+  the call's queue (64 KiB) is full; inbound bytes are taken only up to
+  a 256 KiB window past what the application read, so a reader that
+  stops stops its peer through QUIC credit or ws-mux windows and the
+  other calls on the connection keep flowing.
+- ws-mux per-stream windows: the `WINDOW` frame (`0x07`), negotiated by
+  the `grpcx-mux-window` WebSocket subprotocol (see SPEC.md). Clients
+  that do not offer it (the `@grpcx/web` WebSocket transport, older
+  grpcx clients) keep the previous behaviour.
+- `grpcx-rt`: `Notify` (single-waiter wake with a stored permit) and
+  `race`.
+- `grpcx-h3`: `set_request_body_cap`, `request_send_capacity`,
+  `raw_send_capacity`, `peek_headers`, `request_exists`.
+- `Server::connection_wakeups`; example `stream_soak`.
+
+### Changed (streaming)
+- Server connection tasks (h3, WebTransport, ws-mux, tcp-mux, h2c) no
+  longer wake on a polling slice (5 ms for TCP, up to 100 ms for QUIC)
+  or spin with yields: they park until traffic, a streaming call's wake,
+  a QUIC timer or the idle-reaping deadline, and shutdown wakes them.
+  An idle connection with liveness off costs no wakeups.
+
 ### Added (WebTransport)
 - `transport-wt` feature (default): `serve_wt_until(addr, tls, path,
   stop, new_handler)` runs a `WtHandler` per WebTransport session

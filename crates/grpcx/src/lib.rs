@@ -48,7 +48,6 @@
 
 extern crate alloc;
 
-use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -61,7 +60,10 @@ mod headers;
 mod mux;
 #[cfg(feature = "transport-h3")]
 mod quic_router;
+mod server;
 mod sizes;
+#[cfg(any(feature = "transport-h3", feature = "transport-ws-mux"))]
+mod stream;
 #[cfg(feature = "transport-tcp-mux")]
 mod tcpmux;
 #[cfg(any(
@@ -102,9 +104,12 @@ pub use headers::{
 };
 #[cfg(any(feature = "transport-ws-mux", feature = "transport-tcp-mux"))]
 pub use mux::{
-    MUX_DATA, MUX_END_STREAM, MUX_HEADERS, MUX_TRAILERS, decode_header_list, decode_mux_frame,
-    encode_header_list, encode_mux_frame,
+    MUX_DATA, MUX_END_STREAM, MUX_HEADERS, MUX_TRAILERS, MUX_WINDOW, WS_MUX_WINDOW_PROTOCOL,
+    decode_header_list, decode_mux_frame, encode_header_list, encode_mux_frame,
 };
+pub use server::Server;
+#[cfg(any(feature = "transport-h3", feature = "transport-ws-mux"))]
+pub use stream::{CallFuture, Liveness, StreamChannel, StreamRx, StreamTx, StreamingService};
 #[cfg(feature = "transport-tcp-mux")]
 pub use tcpmux::TcpMuxServerConn;
 #[cfg(any(
@@ -712,100 +717,6 @@ pub(crate) fn dispatch_streaming_deadline(
         }));
     }
     r
-}
-
-// ============================================================
-// Server.
-// ============================================================
-
-/// Server-side dispatcher that owns a set of [`Service`]
-/// trait objects and accepts incoming connections.
-///
-/// Cloning is cheap and shares the service registry (the
-/// tonic-`Router` shape) — the threaded TCP serve loop
-/// hands each connection task its own `Server` clone.
-#[derive(Default, Clone)]
-pub struct Server {
-    services: alloc::sync::Arc<Vec<Box<dyn Service + Send + Sync>>>,
-    /// Passive idle GC (0.25): a connection with no
-    /// inbound traffic for this long is reaped by its
-    /// serve task. `None` (default) = never — the
-    /// server-side-liveness-off decision stands; this is
-    /// reaping, not probing.
-    max_connection_idle: Option<core::time::Duration>,
-}
-
-impl Server {
-    /// Construct a fresh server with no registered
-    /// services.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Opt into passive idle-connection GC: serve-loop
-    /// connections with no inbound traffic and no call
-    /// served for `idle` are reaped (task exits). The
-    /// blocking client does NOT auto-reconnect — a reaped
-    /// client's next call fails and the caller
-    /// re-establishes. `None` (default) keeps them forever.
-    pub fn set_max_connection_idle(&mut self, idle: Option<core::time::Duration>) {
-        self.max_connection_idle = idle;
-    }
-
-    pub(crate) fn max_connection_idle(&self) -> Option<core::time::Duration> {
-        self.max_connection_idle
-    }
-
-    /// Register a service. The server walks the
-    /// registered services' [`Service::name`]s on each
-    /// incoming RPC to find the dispatcher.
-    ///
-    /// # Panics
-    ///
-    /// Panics if called while a serve loop is running (the
-    /// registry is shared with live connection tasks).
-    /// Register every service first, then serve; once all
-    /// serve loops have stopped, registration re-opens.
-    pub fn register(&mut self, svc: Box<dyn Service + Send + Sync>) {
-        alloc::sync::Arc::get_mut(&mut self.services)
-            .expect("grpcx: register while a serve loop is running")
-            .push(svc);
-    }
-
-    /// Bind to `addr` and serve registered services over
-    /// `transport`. Blocks until the server shuts down.
-    ///
-    /// # v0.x implementation status
-    ///
-    /// v0.1 ships the API surface only — this function
-    /// panics with `unimplemented!()`. Per-transport
-    /// accept loops land at v0.3 (`grpcx/h3`), v0.6
-    /// (`grpcx/ws-mux`).
-    pub fn listen(&self, _addr: &str, _transport: TransportKind) -> Result<(), RpcError> {
-        unimplemented!("use Server::listen_h3(addr, tls) / listen_h3_until")
-    }
-
-    /// Number of registered services. Exposed so callers
-    /// can sanity-check their service-registration phase.
-    pub fn service_count(&self) -> usize {
-        self.services.len()
-    }
-
-    /// Route an incoming RPC's service name to its
-    /// registered dispatcher.
-    #[cfg(any(
-        feature = "transport-h3",
-        feature = "transport-ws-mux",
-        feature = "transport-h2",
-        feature = "transport-tcp-mux",
-        feature = "transport-uds"
-    ))]
-    pub(crate) fn find_service(&self, name: &str) -> Option<&(dyn Service + Send + Sync)> {
-        self.services
-            .iter()
-            .map(Box::as_ref)
-            .find(|s| s.name() == name)
-    }
 }
 
 #[cfg(test)]

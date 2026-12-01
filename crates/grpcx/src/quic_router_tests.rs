@@ -108,9 +108,7 @@ fn garbage_initials_time_out_and_a_real_client_still_gets_in() {
             let mut conn = server.accept_h3_with_cid(&server_tls, a.cid).ok()?;
             conn.set_handshake_timeout_us(300_000);
             let server = server.clone();
-            Some(crate::transport_h3::serve::drive_h3_conn(
-                conn, a.rx, a.sock, a.peer, server, a.stop,
-            ))
+            Some(crate::transport_h3::serve::drive_h3_conn(conn, a, server))
         })
         .unwrap();
     });

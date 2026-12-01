@@ -17,7 +17,7 @@ use crate::RpcError;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::future::Future;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use grpcx_quic::{ConnectionId, LOCAL_CID_LEN};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -33,10 +33,6 @@ const MIN_INITIAL_DATAGRAM: usize = 1200;
 /// it at once, so this bounds only stop-flag latency and how
 /// soon ended connections leave the table.
 const PARK: core::time::Duration = core::time::Duration::from_millis(100);
-/// Longest a connection task parks between pumps when no QUIC
-/// timer is due sooner (stop-flag latency).
-const TASK_PARK_MAX_US: u64 = 100_000;
-
 /// Router counters, for tests and diagnostics.
 #[derive(Default)]
 pub(crate) struct RouterStats {
@@ -44,14 +40,8 @@ pub(crate) struct RouterStats {
     pub(crate) conns: AtomicUsize,
     /// Connection ids routed (two per connection).
     pub(crate) routes: AtomicUsize,
-}
-
-/// How long a connection task may park: until its next QUIC
-/// timer (µs on its pump clock), at most `TASK_PARK_MAX_US`,
-/// at least 1 ms.
-pub(crate) fn task_park(next_wakeup_us: Option<u64>, now_us: u64) -> core::time::Duration {
-    let us = next_wakeup_us.map_or(TASK_PARK_MAX_US, |t| t.saturating_sub(now_us));
-    core::time::Duration::from_micros(us.clamp(1_000, TASK_PARK_MAX_US))
+    /// Times a connection task woke from a park, all tasks.
+    pub(crate) wakeups: Arc<AtomicU64>,
 }
 
 /// Everything a connection task needs: its inbox, a socket
@@ -62,6 +52,8 @@ pub(crate) struct Accepted {
     pub(crate) peer: core::net::SocketAddr,
     pub(crate) cid: ConnectionId,
     pub(crate) stop: Arc<AtomicBool>,
+    pub(crate) rt: grpcx_rt::RtHandle,
+    pub(crate) wakeups: Arc<AtomicU64>,
 }
 
 /// The routing key of a datagram's first packet, and whether
@@ -93,12 +85,22 @@ pub(crate) fn route_key(dg: &[u8]) -> Option<(ConnectionId, bool)> {
 /// Bind `addr` and route datagrams until `stop` flips true.
 /// `start` turns a new connection into its task (or `None` to
 /// refuse it); tasks run on a `grpcx_rt::Runtime`.
-pub(crate) fn serve<F, Fut>(addr: &str, stop: &AtomicBool, start: F) -> Result<(), RpcError>
+/// Task wakeups count into `wakeups`.
+pub(crate) fn serve<F, Fut>(
+    addr: &str,
+    stop: &AtomicBool,
+    wakeups: &Arc<AtomicU64>,
+    start: F,
+) -> Result<(), RpcError>
 where
     F: FnMut(Accepted) -> Option<Fut>,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    serve_with(addr, stop, &RouterStats::default(), start)
+    let stats = RouterStats {
+        wakeups: Arc::clone(wakeups),
+        ..RouterStats::default()
+    };
+    serve_with(addr, stop, &stats, start)
 }
 
 pub(crate) fn serve_with<F, Fut>(
@@ -171,6 +173,8 @@ where
                 peer: from,
                 cid,
                 stop: Arc::clone(&task_stop),
+                rt: rt.handle(),
+                wakeups: Arc::clone(&stats.wakeups),
             };
             let Some(fut) = start(accepted) else {
                 continue;
@@ -328,6 +332,10 @@ mod tests {
         assert!(!t.deliver(&id(2), b"z"));
     }
 }
+
+#[path = "quic_park.rs"]
+mod park;
+pub(crate) use park::{park, wait_until};
 
 #[cfg(all(test, feature = "transport-wt"))]
 #[path = "quic_router_tests.rs"]

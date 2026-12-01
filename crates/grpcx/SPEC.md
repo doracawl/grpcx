@@ -166,6 +166,7 @@ standard RFC 6455 upgrade handshake on path
 | `0x04` | PING | opaque, echoed back (liveness, 0.17) |
 | `0x05` | PONG | the PING payload (liveness, 0.17) |
 | `0x06` | RST | empty (eager cancel, 0.22) |
+| `0x07` | WINDOW | credit increment, u32 BE (windowed links only, below) |
 
 Flag bit `0x80` = **END_STREAM** (this frame closes the
 sender's direction of the stream, like HTTP/2's flag).
@@ -181,6 +182,27 @@ request never reaches the handler.
 Stream IDs: odd = client-initiated, starting at 1,
 ascending; even reserved for server-initiated streams
 (unused at v1.0 — no push). Stream 0 is reserved.
+
+### Per-stream windows
+
+A client may offer the WebSocket subprotocol `grpcx-mux-window`
+in the upgrade request; a server that echoes it in the 101 runs
+per-stream flow control on the link, in both directions:
+
+- each direction of each stream starts with 262 144 bytes of
+  credit; only `DATA` payload bytes count (`HEADERS`, `TRAILERS`
+  and an empty END_STREAM `DATA` are free)
+- `WINDOW` on a stream id adds its u32 increment to the credit of
+  the receiver's opposite direction; the receiver of `DATA`
+  grants credit as its application consumes messages (in steps of
+  half a window, or at once when a single message is larger)
+- a sender never sends `DATA` beyond its credit; a receiver that
+  gets more closes the link as a protocol violation
+- `WINDOW` for an unknown or finished stream is ignored
+
+Without the subprotocol neither side sends `WINDOW`; a stalled
+reader then holds back nothing but its own buffers, and an
+implementation bounds what it holds per stream on its own.
 
 ### Header-list serialization
 
@@ -254,6 +276,8 @@ shape are those of `grpcx/ws-mux`.
 - no PING / PONG: QUIC carries liveness
 - flow control is the QUIC stream's own: a reader that stops reading
   stops the sender of that call only
+- a call to a streaming service exchanges messages while both sides
+  are open: replies may arrive before the request ended
 
 ## Out-of-scope at v1.0
 

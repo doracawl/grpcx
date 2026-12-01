@@ -10,12 +10,17 @@
 // dispatch logic) lives in `mux.rs`, shared with
 // `grpcx/tcp-mux` (T7) — this module is the WebSocket
 // shell: RFC 6455 upgrade handshake + binary-message
-// framing + client-side masking.
+// framing + client-side masking. The server side is in
+// `wsmux_server.rs`.
+
+#[path = "wsmux_server.rs"]
+mod server;
+pub use server::WsMuxServerConn;
 
 use crate::mux::{MUX_DATA, MUX_HEADERS, RecvStream, route_mux_frame};
 use crate::{
-    MessageFrame, Metadata, Method, RpcError, Server, encode_frame, encode_request_headers,
-    mux::{dispatch_one_mux, encode_header_list, encode_mux_frame, poll_unary_mux},
+    MessageFrame, Metadata, Method, RpcError, encode_frame, encode_request_headers,
+    mux::{encode_header_list, encode_mux_frame, poll_unary_mux},
 };
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
@@ -30,7 +35,7 @@ use grpcx_ws::{Frame, Handshake, Opcode, Reassembler, ReassemblyOutput};
 /// Link-level PINGs answer with mux-encoded PONGs pushed
 /// to `pongs` — the caller wraps them in WS frames (the
 /// client masks, the server doesn't).
-fn drain_ws_frames(
+pub(crate) fn drain_ws_frames(
     in_buf: &mut Vec<u8>,
     reasm: &mut Reassembler,
     streams: &mut BTreeMap<u32, RecvStream>,
@@ -56,7 +61,7 @@ fn drain_ws_frames(
     }
 }
 
-fn binary_frame(payload: Vec<u8>, mask: Option<[u8; 4]>) -> Vec<u8> {
+pub(crate) fn binary_frame(payload: Vec<u8>, mask: Option<[u8; 4]>) -> Vec<u8> {
     let mut out = Vec::with_capacity(payload.len() + 14);
     grpcx_ws::encode_frame(
         &Frame {
@@ -337,138 +342,8 @@ pub(crate) fn call_unary_ws_mux(
     Ok((crate::transport_common::first_or_empty(msgs), trailing))
 }
 
-fn find_header_end(buf: &[u8]) -> Option<usize> {
+pub(crate) fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
-}
-
-// ============================================================
-// Server.
-// ============================================================
-
-enum WsServerState {
-    AwaitUpgrade,
-    Open,
-}
-
-/// Server side of one `grpcx/ws-mux` connection
-/// (sans-IO). Constructed by [`Server::accept_ws_mux`],
-/// driven with [`pump`](Self::pump) +
-/// [`dispatch`](Self::dispatch).
-pub struct WsMuxServerConn {
-    state: WsServerState,
-    in_buf: Vec<u8>,
-    out_queue: Vec<Vec<u8>>,
-    reasm: Reassembler,
-    streams: BTreeMap<u32, RecvStream>,
-    liveness: crate::mux::LinkLiveness,
-}
-
-impl Server {
-    /// Create the server side of a ws-mux connection. The
-    /// caller shuttles bytes between the returned
-    /// [`WsMuxServerConn`] and its peer (TCP once the IO
-    /// runtime lands; in-memory in tests).
-    pub fn accept_ws_mux(&self) -> WsMuxServerConn {
-        let mut liveness = crate::mux::LinkLiveness::new();
-        // Server-side liveness OFF by default — see
-        // `Server::accept_h3`.
-        liveness.configure(core::time::Duration::MAX, core::time::Duration::MAX);
-        WsMuxServerConn {
-            state: WsServerState::AwaitUpgrade,
-            in_buf: Vec::new(),
-            out_queue: Vec::new(),
-            reasm: Reassembler::new(),
-            streams: BTreeMap::new(),
-            liveness,
-        }
-    }
-}
-
-impl WsMuxServerConn {
-    /// `true` once the WS upgrade completed.
-    pub fn is_ready(&self) -> bool {
-        matches!(self.state, WsServerState::Open)
-    }
-
-    /// Tune this connection's link-liveness atom — see
-    /// [`Channel::set_link_liveness`](crate::Channel::set_link_liveness).
-    pub fn set_link_liveness(
-        &mut self,
-        keepalive: core::time::Duration,
-        idle_timeout: core::time::Duration,
-    ) {
-        self.liveness.configure(keepalive, idle_timeout);
-    }
-
-    /// Feed inbound bytes (or `None`) and collect outbound
-    /// byte chunks.
-    pub fn pump(&mut self, incoming: Option<&[u8]>) -> Result<Vec<Vec<u8>>, RpcError> {
-        if let Some(bytes) = incoming
-            && !bytes.is_empty()
-        {
-            self.liveness.on_inbound();
-            self.in_buf.extend_from_slice(bytes);
-        }
-
-        if matches!(self.state, WsServerState::AwaitUpgrade)
-            && let Some(end) = find_header_end(&self.in_buf)
-        {
-            let head: Vec<u8> = self.in_buf.drain(..end).collect();
-            let hs = grpcx_ws::parse_client_handshake_request(&head)
-                .map_err(|_| RpcError::Transport("ws: bad upgrade request"))?;
-            let resp_hs = Handshake {
-                accept_key: grpcx_ws::derive_accept_key(&hs.request_key),
-                ..Handshake::default()
-            };
-            let resp = grpcx_ws::build_server_handshake_response(&resp_hs);
-            self.out_queue.push(resp.into_bytes());
-            self.state = WsServerState::Open;
-        }
-
-        if matches!(self.state, WsServerState::Open) {
-            let mut pongs = Vec::new();
-            drain_ws_frames(
-                &mut self.in_buf,
-                &mut self.reasm,
-                &mut self.streams,
-                &mut pongs,
-            )?;
-            for pong in pongs {
-                // Server→client frames go unmasked.
-                self.out_queue.push(binary_frame(pong, None));
-            }
-        }
-        if self.liveness.check(self.is_ready(), "ws-mux: link dead")? {
-            let ping = encode_mux_frame(0, crate::mux::MUX_PING, false, &[]);
-            self.out_queue.push(binary_frame(ping, None));
-        }
-
-        Ok(core::mem::take(&mut self.out_queue))
-    }
-
-    /// Dispatch every stream whose request is complete
-    /// (headers + END_STREAM). Returns the number of RPCs
-    /// dispatched.
-    pub fn dispatch(&mut self, server: &Server) -> Result<usize, RpcError> {
-        let ready: Vec<u32> = self
-            .streams
-            .iter()
-            .filter(|(_, st)| st.leading.is_some() && st.end_seen)
-            .map(|(sid, _)| *sid)
-            .collect();
-
-        let mut dispatched = 0;
-        for sid in ready {
-            let st = self.streams.remove(&sid).expect("collected above");
-            for mux in dispatch_one_mux(server, sid, st)? {
-                // Server→client frames go unmasked (RFC
-                // 6455 §5.1).
-                self.out_queue.push(binary_frame(mux, None));
-            }
-            dispatched += 1;
-        }
-        Ok(dispatched)
-    }
 }
 
 // ============================================================
@@ -563,7 +438,7 @@ impl crate::Channel {
 /// RFC 6455 masking defends proxy cache poisoning, not
 /// confidentiality — TLS is the security boundary; the
 /// nonce only needs per-connection uniqueness.
-fn derive_ws_entropy(addr: &str) -> (String, u64) {
+pub(crate) fn derive_ws_entropy(addr: &str) -> (String, u64) {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in addr.as_bytes() {
         h ^= b as u64;
@@ -648,67 +523,5 @@ impl crate::transport_common::ConnectedChannel {
             channel,
             alloc::boxed::Box::new(transport),
         ))
-    }
-}
-
-impl crate::transport_common::TcpServeConn for WsMuxServerConn {
-    fn pump(&mut self, incoming: Option<&[u8]>) -> Result<Vec<Vec<u8>>, RpcError> {
-        WsMuxServerConn::pump(self, incoming)
-    }
-    fn dispatch(&mut self, server: &Server) -> Result<usize, RpcError> {
-        WsMuxServerConn::dispatch(self, server)
-    }
-}
-
-impl Server {
-    /// Bind a TCP listener and serve `grpcx/ws-mux` until
-    /// `stop` flips — the threaded L2-Runtime accept loop
-    /// (one task per connection), same as the other TCP
-    /// transports.
-    pub fn listen_ws_mux_until(
-        &self,
-        addr: &str,
-        stop: &core::sync::atomic::AtomicBool,
-    ) -> Result<(), RpcError> {
-        crate::transport_common::serve_tcp_until(self, addr, stop, |s| s.accept_ws_mux())
-    }
-
-    /// [`listen_ws_mux_until`](Self::listen_ws_mux_until)
-    /// without a stop flag — serves forever.
-    pub fn listen_ws_mux(&self, addr: &str) -> Result<(), RpcError> {
-        let stop = core::sync::atomic::AtomicBool::new(false);
-        self.listen_ws_mux_until(addr, &stop)
-    }
-
-    /// `grpcx/ws-mux` over TLS 1.3 — per-connection TLS
-    /// handshakes advance non-blockingly inside the shared
-    /// accept loop, exactly like
-    /// [`listen_h2_until`](Self::listen_h2_until).
-    #[cfg(feature = "transport-h2-tls")]
-    pub fn listen_ws_mux_tls_until(
-        &self,
-        addr: &str,
-        tls: &grpcx_crypto::TlsConfig,
-        stop: &core::sync::atomic::AtomicBool,
-    ) -> Result<(), RpcError> {
-        crate::transport_common::serve_tcp_until_with(
-            self,
-            addr,
-            stop,
-            |s| s.accept_ws_mux(),
-            |stream| crate::TlsTransport::accept_stream(stream, tls),
-        )
-    }
-
-    /// [`listen_ws_mux_tls_until`](Self::listen_ws_mux_tls_until)
-    /// without a stop flag — serves forever.
-    #[cfg(feature = "transport-h2-tls")]
-    pub fn listen_ws_mux_tls(
-        &self,
-        addr: &str,
-        tls: &grpcx_crypto::TlsConfig,
-    ) -> Result<(), RpcError> {
-        let stop = core::sync::atomic::AtomicBool::new(false);
-        self.listen_ws_mux_tls_until(addr, tls, &stop)
     }
 }
