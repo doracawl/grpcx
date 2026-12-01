@@ -743,8 +743,8 @@ impl Server {
     }
 
     /// Opt into passive idle-connection GC: serve-loop
-    /// connections with no inbound traffic for `idle` are
-    /// reaped (their task exits, state drops). The
+    /// connections with no inbound traffic and no call
+    /// served for `idle` are reaped (task exits). The
     /// blocking client does NOT auto-reconnect — a reaped
     /// client's next call fails and the caller
     /// re-establishes. `None` (default) keeps connections

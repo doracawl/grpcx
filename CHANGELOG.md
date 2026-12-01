@@ -53,6 +53,12 @@ pipelines or the v2 wire pipelines transparently.
 
 ### Fixed
 
+- `Server::set_max_connection_idle` no longer reaps a connection whose
+  call is still in a handler: a handler slower than the budget used to
+  close the connection right after its reply, and bytes that queued
+  while the connection's task waited for a worker were checked against
+  the budget before they were read. Applies to h2c, tcp-mux, ws-mux and
+  h3 serving.
 - The `grpcx/ws-mux` server answers a WebSocket upgrade without
   `Sec-WebSocket-Extensions` or `Sec-WebSocket-Protocol`. It used to
   echo the client's offers, so a browser that offered

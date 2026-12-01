@@ -796,9 +796,7 @@ pub(crate) fn serve_tcp_until<C: TcpServeConn + Send + 'static>(
 /// timeout — the slice bounds only stop latency; traffic
 /// wakes the task immediately via the reactor). Peer errors end the
 /// task — a client hanging up is lifecycle, not failure —
-/// and a poisoned connection no longer takes the whole
-/// server down with it (pre-0.16 the single-thread loop
-/// `?`-propagated per-conn pump errors).
+/// and a poisoned connection does not take the server down.
 #[cfg(any(
     feature = "transport-h2",
     feature = "transport-tcp-mux",
@@ -813,22 +811,18 @@ async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
 ) {
     use core::sync::atomic::Ordering;
     let mut idle = 0u32;
-    // Passive idle GC (0.25): reap once no inbound bytes
-    // arrive within the server's max_connection_idle.
+    // Passive idle GC: reap once neither inbound bytes nor a
+    // served call land within max_connection_idle; checked after
+    // the drain, so queued bytes and handler time never count.
     let max_idle = server.max_connection_idle();
-    let mut last_inbound = std::time::Instant::now();
+    let mut last_active = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        if let Some(budget) = max_idle
-            && last_inbound.elapsed() > budget
-        {
-            return; // reaped — task exits, conn drops
-        }
         let mut progressed = false;
         loop {
             match t.recv() {
                 Ok(Some(chunk)) => {
                     progressed = true;
-                    last_inbound = std::time::Instant::now();
+                    last_active = std::time::Instant::now();
                     let Ok(outs) = conn.pump(Some(&chunk)) else {
                         return;
                     };
@@ -842,8 +836,13 @@ async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
                 Err(_) => return,
             }
         }
-        if conn.dispatch(&server).is_err() {
-            return;
+        match conn.dispatch(&server) {
+            Ok(0) => {}
+            Ok(_) => last_active = std::time::Instant::now(),
+            Err(_) => return,
+        }
+        if max_idle.is_some_and(|budget| last_active.elapsed() > budget) {
+            return; // reaped — task exits, conn drops
         }
         let Ok(outs) = conn.pump(None) else {
             return;
