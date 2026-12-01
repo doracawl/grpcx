@@ -10,6 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use grpcx_io::Interest;
 use grpcx_rt::Notify;
+use std::time::Instant;
 
 /// What every connection task gets from the accept loop.
 pub(super) struct TaskCtx {
@@ -60,47 +61,30 @@ pub(super) async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
     // Passive idle GC: reap once neither inbound bytes nor a
     // served call land within max_connection_idle; checked after
     // the drain, so queued bytes and handler time never count.
-    let max_idle = server.max_connection_idle();
-    let max_stall = server.max_send_stall();
-    let mut last_active = std::time::Instant::now();
-    // since when a full backlog has not shrunk
-    let mut stalled: Option<std::time::Instant> = None;
+    let mut clocks = Clocks {
+        max_idle: server.max_connection_idle(),
+        max_stall: server.max_send_stall(),
+        last_active: Instant::now(),
+        stalled: None,
+        closed_at: None,
+    };
     // the backlog a round left: what the socket takes while the
     // task is parked counts as progress of the next round
     let mut prev_backlog = 0;
-    let mut closed_at: Option<std::time::Instant> = None;
     while !task.stop.load(Ordering::Relaxed) {
-        let Ok(round) = serve_round(&mut t, &mut conn, &server, &mut last_active, prev_backlog)
-        else {
+        let Ok(round) = serve_round(
+            &mut t,
+            &mut conn,
+            &server,
+            &mut clocks.last_active,
+            prev_backlog,
+        ) else {
             return;
         };
         prev_backlog = round.backlog;
-        let mut wait = conn.next_wait();
-        if let Some(budget) = max_idle {
-            let Some(left) = budget.checked_sub(last_active.elapsed()) else {
-                return; // reaped — task exits, conn drops
-            };
-            wait = Some(wait.map_or(left, |w| w.min(left)));
-        }
-        if conn.closing() && round.backlog == 0 {
-            let since = *closed_at.get_or_insert_with(|| {
-                t.shutdown_write();
-                std::time::Instant::now()
-            });
-            let Some(left) = CLOSE_LINGER.checked_sub(since.elapsed()) else {
-                return;
-            };
-            wait = Some(wait.map_or(left, |w| w.min(left)));
-        }
-        if round.drained || max_stall == Duration::MAX {
-            stalled = None;
-        } else {
-            let since = *stalled.get_or_insert_with(std::time::Instant::now);
-            let Some(left) = max_stall.checked_sub(since.elapsed()) else {
-                return; // the peer takes nothing we owe it
-            };
-            wait = Some(wait.map_or(left, |w| w.min(left)));
-        }
+        let Ok(wait) = clocks.wait(&round, conn.closing(), &mut t, conn.next_wait()) else {
+            return; // reaped, stalled or closed: the task exits, conn drops
+        };
         if round.progressed {
             grpcx_rt::yield_now().await;
             continue;
@@ -123,6 +107,53 @@ pub(super) async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
     }
 }
 
+/// The deadlines a connection keeps between rounds.
+struct Clocks {
+    max_idle: Option<Duration>,
+    max_stall: Duration,
+    last_active: Instant,
+    /// Since when a full backlog has not shrunk.
+    stalled: Option<Instant>,
+    /// Since when a closing connection's last bytes are written.
+    closed_at: Option<Instant>,
+}
+
+impl Clocks {
+    /// How long the task may park after `round`, at most `wait`
+    /// (`None`: until woken); `Err` once a deadline passed.
+    fn wait<T: DatagramTransport>(
+        &mut self,
+        round: &Round,
+        closing: bool,
+        t: &mut T,
+        mut wait: Option<Duration>,
+    ) -> Result<Option<Duration>, ()> {
+        let mut deadline = |since: Instant, limit: Duration| {
+            let left = limit.checked_sub(since.elapsed()).ok_or(())?;
+            wait = Some(wait.map_or(left, |w| w.min(left)));
+            Ok(())
+        };
+        if let Some(budget) = self.max_idle {
+            deadline(self.last_active, budget)?;
+        }
+        if closing && round.backlog == 0 {
+            let since = *self.closed_at.get_or_insert_with(|| {
+                t.shutdown_write();
+                Instant::now()
+            });
+            deadline(since, CLOSE_LINGER)?;
+        }
+        if round.drained || self.max_stall == Duration::MAX {
+            self.stalled = None;
+        } else {
+            // the peer takes nothing we owe it
+            let since = *self.stalled.get_or_insert_with(Instant::now);
+            deadline(since, self.max_stall)?;
+        }
+        Ok(wait)
+    }
+}
+
 struct Round {
     progressed: bool,
     /// Bytes still queued for the socket.
@@ -138,7 +169,7 @@ fn serve_round<C: TcpServeConn, T: DatagramTransport>(
     t: &mut T,
     conn: &mut C,
     server: &crate::Server,
-    last_active: &mut std::time::Instant,
+    last_active: &mut Instant,
     prev_backlog: usize,
 ) -> Result<Round, RpcError> {
     let before = t.flush()?;
@@ -149,7 +180,7 @@ fn serve_round<C: TcpServeConn, T: DatagramTransport>(
         let Some(chunk) = t.recv()? else { break };
         progressed = true;
         read += chunk.len();
-        *last_active = std::time::Instant::now();
+        *last_active = Instant::now();
         conn.limit_output(SEND_HIGH - backlog);
         for out in conn.pump(Some(&chunk))? {
             t.send_queued(&out)?;
@@ -160,7 +191,7 @@ fn serve_round<C: TcpServeConn, T: DatagramTransport>(
         conn.limit_output(SEND_HIGH - backlog);
         if conn.dispatch(server)? > 0 {
             progressed = true;
-            *last_active = std::time::Instant::now();
+            *last_active = Instant::now();
         }
     }
     // a full backlog stops production too: a call's frames would
