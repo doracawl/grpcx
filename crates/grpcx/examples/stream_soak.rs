@@ -4,6 +4,11 @@
 //! (the client's sends stall). Prints the process RSS every 10 s
 //! and, at the end, first / last / max and the messages echoed.
 //!
+//! Every allocation is counted, so each sample also shows the bytes
+//! live on the heap and, per power-of-two size class, how many
+//! blocks are live: RSS that rises while live bytes stay flat is
+//! the allocator's, not ours.
+//!
 //! `cargo run --release -p grpcx --example stream_soak -- <h3|ws> <seconds> [nostall]`
 
 use std::sync::Arc;
@@ -17,6 +22,76 @@ use grpcx::{
 use grpcx_crypto::TlsConfig;
 
 const MSG: usize = 1024;
+
+mod counting {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    pub struct Counting;
+
+    pub static LIVE: AtomicUsize = AtomicUsize::new(0);
+    /// Live blocks per size class: class `c` holds sizes in
+    /// `(2^(c-1), 2^c]`.
+    pub static BLOCKS: [AtomicUsize; 40] = [const { AtomicUsize::new(0) }; 40];
+
+    fn class(size: usize) -> usize {
+        (usize::BITS - size.saturating_sub(1).leading_zeros()).min(39) as usize
+    }
+
+    fn add(size: usize) {
+        LIVE.fetch_add(size, Relaxed);
+        BLOCKS[class(size)].fetch_add(1, Relaxed);
+    }
+
+    fn sub(size: usize) {
+        LIVE.fetch_sub(size, Relaxed);
+        BLOCKS[class(size)].fetch_sub(1, Relaxed);
+    }
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            let p = unsafe { System.alloc(l) };
+            if !p.is_null() {
+                add(l.size());
+            }
+            p
+        }
+        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+            let p = unsafe { System.alloc_zeroed(l) };
+            if !p.is_null() {
+                add(l.size());
+            }
+            p
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            sub(l.size());
+            unsafe { System.dealloc(p, l) }
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+            let q = unsafe { System.realloc(p, l, new) };
+            if !q.is_null() {
+                sub(l.size());
+                add(new);
+            }
+            q
+        }
+    }
+
+    /// `class:blocks` for every class with live blocks.
+    pub fn classes() -> String {
+        let mut v = Vec::new();
+        for (c, b) in BLOCKS.iter().enumerate() {
+            let n = b.load(Relaxed);
+            if n > 0 {
+                v.push(format!("{c}:{n}"));
+            }
+        }
+        v.join(",")
+    }
+}
+
+#[global_allocator]
+static ALLOC: counting::Counting = counting::Counting;
 
 struct Soak;
 
@@ -182,25 +257,33 @@ fn main() {
 
     let start = Instant::now();
     let mut samples = Vec::new();
+    let mut live = Vec::new();
     while start.elapsed() < Duration::from_secs(secs) {
         std::thread::sleep(Duration::from_secs(10));
         let r = rss_kib();
+        let l = counting::LIVE.load(Ordering::Relaxed) as u64 / 1024;
         samples.push(r);
+        live.push(l);
         println!(
-            "t={:>4}s rss_kib={r} echoed={} stuck_sent={}",
+            "t={:>4}s rss_kib={r} live_kib={l} echoed={} stuck_sent={} classes={}",
             start.elapsed().as_secs(),
             echoed.load(Ordering::Relaxed),
-            stuck_sent.load(Ordering::Relaxed)
+            stuck_sent.load(Ordering::Relaxed),
+            counting::classes()
         );
     }
     done.store(true, Ordering::Relaxed);
     sender.join().unwrap();
     reader.join().unwrap();
     let max = samples.iter().max().copied().unwrap_or(0);
+    let live_max = live.iter().max().copied().unwrap_or(0);
     println!(
-        "SUMMARY transport={kind} secs={secs} first_kib={} last_kib={} max_kib={max} echoed={} stuck_sent={}",
+        "SUMMARY transport={kind} secs={secs} first_kib={} last_kib={} max_kib={max} \
+         live_first_kib={} live_last_kib={} live_max_kib={live_max} echoed={} stuck_sent={}",
         samples.first().unwrap_or(&0),
         samples.last().unwrap_or(&0),
+        live.first().unwrap_or(&0),
+        live.last().unwrap_or(&0),
         echoed.load(Ordering::Relaxed),
         stuck_sent.load(Ordering::Relaxed)
     );
