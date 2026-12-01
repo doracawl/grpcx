@@ -125,7 +125,7 @@ fn a_capped_body_stops_the_sender_until_it_is_read() {
 
 /// A body cap bounds what one read takes from QUIC, not only
 /// whether it reads: the server never holds much more than the
-/// cap, however much the peer's credit lets it send.
+/// cap, however much the peer's credit let it send meanwhile.
 #[test]
 fn a_body_cap_bounds_each_read() {
     let mut p = Pair::new();
@@ -158,5 +158,14 @@ fn a_body_cap_bounds_each_read() {
         max_held = max_held.max(p.server.data_buffer_status(&srv).0);
     }
     assert!(max_held >= 4096, "the cap filled");
+    // QUIC now holds the rest of the window; reading the body
+    // must not pull all of it in
+    let mut got = Vec::new();
+    for _ in 0..20 {
+        got.clear();
+        p.server.read_data(&srv, &mut got).unwrap();
+        p.cycle();
+        max_held = max_held.max(p.server.data_buffer_status(&srv).0);
+    }
     assert!(max_held <= 4096 + 1024, "server held {max_held} bytes");
 }
