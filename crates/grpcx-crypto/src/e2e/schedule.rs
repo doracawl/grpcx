@@ -1,0 +1,244 @@
+//! Transcript hashing and the key schedule. Every derivation is
+//! HKDF-SHA256 with info `"grpcx-e2e/1 " || label || 0x00 || context`.
+
+use super::record::{RecordOpener, RecordSealer};
+use super::{E2eError, LABEL_PREFIX, zero};
+use crate::secret::Secret32;
+use crate::{Aead, ChaCha20Poly1305, Hash, Hkdf, Hmac, Sha256};
+use alloc::vec::Vec;
+
+pub(crate) fn sha256(parts: &[&[u8]]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update(p);
+    }
+    let mut out = [0u8; 32];
+    h.finalize(&mut out);
+    out
+}
+
+fn info(label: &[u8], context: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(LABEL_PREFIX.len() + label.len() + 1 + context.len());
+    v.extend_from_slice(LABEL_PREFIX);
+    v.extend_from_slice(label);
+    v.push(0);
+    v.extend_from_slice(context);
+    v
+}
+
+/// HKDF-Expand of a 32-byte pseudo-random key under a labelled info.
+pub(crate) fn expand(prk: &[u8; 32], label: &[u8], context: &[u8], out: &mut [u8]) {
+    Hkdf::<Sha256>::from_prk(prk)
+        .expand(&info(label, context), out)
+        .expect("output of at most 32 bytes is within the HKDF limit");
+}
+
+pub(crate) fn expand32(prk: &[u8; 32], label: &[u8], context: &[u8]) -> Secret32 {
+    let mut s = Secret32::from_bytes([0u8; 32]);
+    expand(prk, label, context, s.expose_mut());
+    s
+}
+
+/// HMAC-SHA256 of `data` under `key`, with the labelled prefix.
+pub(crate) fn mac(key: &[u8; 32], label: &[u8], data: &[u8; 32]) -> [u8; 32] {
+    let mut m = Hmac::<Sha256>::new(key);
+    m.update(&info(label, data));
+    let mut out = [0u8; 32];
+    m.sign(&mut out);
+    out
+}
+
+pub(crate) fn mac_verify(
+    key: &[u8; 32],
+    label: &[u8],
+    data: &[u8; 32],
+    tag: &[u8; 32],
+) -> Result<(), E2eError> {
+    let mut m = Hmac::<Sha256>::new(key);
+    m.update(&info(label, data));
+    m.verify(tag).map_err(|_| E2eError::BadMac)
+}
+
+/// The message a signer signs over a transcript hash.
+pub(crate) fn signed_message(label: &[u8], th: &[u8; 32]) -> Vec<u8> {
+    info(label, th)
+}
+
+/// Keys of the handshake itself, from the ephemeral shared secret
+/// (and the pairing key when pairing).
+pub(crate) struct HandshakeKeys {
+    pub(crate) secret: Secret32,
+    pub(crate) r2i: Secret32,
+    pub(crate) i2r: Secret32,
+    pub(crate) fin_r: Secret32,
+    pub(crate) fin_i: Secret32,
+}
+
+impl HandshakeKeys {
+    pub(crate) fn derive(dh: &[u8], psk: Option<&Secret32>, th_hello: &[u8; 32]) -> Self {
+        let zeros = [0u8; 32];
+        let salt = psk.map_or(&zeros, |k| k.expose());
+        let mut prk = [0u8; 32];
+        Hkdf::<Sha256>::extract(salt, dh)
+            .expand(&info(b"handshake", &[]), &mut prk)
+            .expect("32-byte output is within the HKDF limit");
+        let secret = Secret32::from_bytes(prk);
+        zero(&mut prk);
+        let k = secret.expose();
+        Self {
+            r2i: expand32(k, b"hs r2i", th_hello),
+            i2r: expand32(k, b"hs i2r", th_hello),
+            fin_r: expand32(k, b"finished r", th_hello),
+            fin_i: expand32(k, b"finished i", th_hello),
+            secret,
+        }
+    }
+}
+
+/// Seal or open one handshake body; each handshake key is used for
+/// exactly one message, so the nonce is all zeros.
+pub(crate) fn seal_body(key: &Secret32, aad: &[u8], body: &[u8], out: &mut Vec<u8>) {
+    let aead = ChaCha20Poly1305::new(key.expose()).expect("32-byte key");
+    let start = out.len();
+    out.extend_from_slice(body);
+    out.extend_from_slice(&[0u8; 16]);
+    aead.seal_in_place(&[0u8; 12], aad, &mut out[start..], body.len())
+        .expect("buffer sized for the tag");
+}
+
+pub(crate) fn open_body(key: &Secret32, aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>, E2eError> {
+    let aead = ChaCha20Poly1305::new(key.expose()).map_err(|_| E2eError::Internal)?;
+    let mut buf = sealed.to_vec();
+    let n = aead
+        .open_in_place(&[0u8; 12], aad, &mut buf)
+        .map_err(|_| E2eError::Decrypt)?;
+    buf.truncate(n);
+    Ok(buf)
+}
+
+/// Which end of the channel a [`Session`] belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The device that started the handshake.
+    Initiator,
+    /// The endpoint holding the identity key.
+    Responder,
+}
+
+/// What a device keeps to resume within one launch: the resume id the
+/// responder looks the launch up by, and the launch key. Held only in
+/// memory; the key is zeroed on drop.
+#[derive(Debug)]
+pub struct LaunchTicket {
+    /// Opaque id of this launch on the responder.
+    pub resume_id: [u8; 16],
+    /// The launch key.
+    pub key: Secret32,
+}
+
+impl LaunchTicket {
+    /// A second copy of the ticket (the key is copied, not shared).
+    pub fn copy(&self) -> Self {
+        Self {
+            resume_id: self.resume_id,
+            key: Secret32::from_bytes(*self.key.expose()),
+        }
+    }
+}
+
+/// An established channel: two direction secrets and an exporter.
+#[derive(Debug)]
+pub struct Session {
+    version: u16,
+    role: Role,
+    i2r: Secret32,
+    r2i: Secret32,
+    exporter: Secret32,
+}
+
+/// The secrets a completed handshake hands on.
+pub(crate) struct Completed {
+    pub(crate) session: Session,
+    pub(crate) launch: LaunchTicket,
+}
+
+impl Session {
+    /// Derive the session (and a fresh launch ticket) from the
+    /// handshake secret and the hash of the whole transcript.
+    pub(crate) fn derive(
+        hs: &HandshakeKeys,
+        th_final: &[u8; 32],
+        version: u16,
+        role: Role,
+    ) -> Completed {
+        let master = expand32(hs.secret.expose(), b"master", th_final);
+        let m = master.expose();
+        let mut resume_id = [0u8; 16];
+        expand(m, b"resume id", &[], &mut resume_id);
+        Completed {
+            session: Session {
+                version,
+                role,
+                i2r: expand32(m, b"traffic i2r", &[]),
+                r2i: expand32(m, b"traffic r2i", &[]),
+                exporter: expand32(m, b"exporter", &[]),
+            },
+            launch: LaunchTicket {
+                resume_id,
+                key: expand32(m, b"launch", &[]),
+            },
+        }
+    }
+
+    /// The negotiated protocol version.
+    pub fn version(&self) -> u16 {
+        self.version
+    }
+
+    /// Which end this is.
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    fn send_secret(&self) -> &Secret32 {
+        match self.role {
+            Role::Initiator => &self.i2r,
+            Role::Responder => &self.r2i,
+        }
+    }
+
+    fn recv_secret(&self) -> &Secret32 {
+        match self.role {
+            Role::Initiator => &self.r2i,
+            Role::Responder => &self.i2r,
+        }
+    }
+
+    /// A sealer for records this end sends on `stream`. Create one per
+    /// stream and keep it for the stream's life: a second sealer for
+    /// the same stream would reuse nonces.
+    pub fn sealer(&self, stream: u32) -> RecordSealer {
+        RecordSealer::new(self.send_secret(), stream)
+    }
+
+    /// An opener for records the peer sends on `stream`.
+    pub fn opener(&self, stream: u32) -> RecordOpener {
+        RecordOpener::new(self.recv_secret(), stream)
+    }
+
+    /// Derive application keying material bound to this session.
+    pub fn export(&self, label: &[u8], context: &[u8], out: &mut [u8]) {
+        let ctx = sha256(&[context]);
+        Hkdf::<Sha256>::from_prk(self.exporter.expose())
+            .expand(&info(label, &ctx), out)
+            .expect("caller asks for at most 8160 bytes");
+    }
+
+    /// A six-digit code both ends compute alike, for a person to
+    /// compare on the two screens while pairing.
+    pub fn confirmation_code(&self) -> u32 {
+        let mut b = [0u8; 8];
+        self.export(b"confirmation code", &[], &mut b);
+        (u64::from_be_bytes(b) % 1_000_000) as u32
+    }
+}

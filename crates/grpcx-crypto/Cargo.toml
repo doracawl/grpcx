@@ -31,8 +31,15 @@ grpcx-rt = { path = "../grpcx-rt" }
 # self-impl passes BoGo + NIST CAVP. The `ring` feature pulls in
 # *ring* as the crypto provider; `std` is required by rustls.
 rustls = { workspace = true }
+# The end-to-end channel (`e2e`) uses only primitives from ring:
+# ChaCha20-Poly1305, HKDF and HMAC over SHA-256, X25519 ephemeral keys,
+# Ed25519, ECDSA P-256 verification. The handshake, record layer, key
+# changes and WebAuthn checks are written here. Writing the primitives
+# ourselves carries more risk than this dependency costs: their
+# constant-time correctness is hard to establish without outside review.
 ring = { workspace = true }
-# In-workspace stone (0 deps) — base64 for PEM certificate and key files.
+# In-workspace stone (0 deps) — base64 for PEM certificate and key files,
+# and the WebAuthn challenge encoding.
 base64-rfc4648 = { path = "../base64-rfc4648", version = "0.2.0" }
 
 [dev-dependencies]

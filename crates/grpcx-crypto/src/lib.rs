@@ -29,6 +29,8 @@ pub mod __fuzz_helpers;
 
 pub mod quic_handshake;
 
+pub mod e2e;
+mod e2e_fuzz;
 mod hash;
 mod mac_kdf;
 pub mod pem;
@@ -36,6 +38,8 @@ mod pem_config;
 mod rand;
 #[cfg(unix)]
 mod reload;
+mod secret;
+mod sig_keys;
 mod x509;
 pub use hash::{Hash, Sha256, Sha384, Sha512};
 pub use mac_kdf::{Hkdf, HkdfError, Hmac, HmacError};
@@ -43,6 +47,7 @@ pub use pem_config::CertLoadError;
 pub use rand::{RandomError, fill_random};
 #[cfg(unix)]
 pub use reload::ReloadableTls;
+pub use sig_keys::Ed25519KeyPair;
 
 mod sealed {
     /// Private super-trait: prevents external `impl` of [`super::Hash`]

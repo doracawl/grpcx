@@ -1,0 +1,205 @@
+# `grpcx_crypto::e2e` — message flow
+
+An end-to-end channel between an **initiator** (a device) and a
+**responder** (the endpoint that holds a long-lived identity key)
+through a relay that sees every byte. This note states exactly what
+each message carries and what every signature and MAC covers, so the
+design can be reviewed without reading the code.
+
+## Keys
+
+| Who | Key | Use |
+|---|---|---|
+| Responder | Ed25519 identity key `IK_R` | signs the transcript in message 2 |
+| Initiator | ECDSA P-256 device key `DK` (may stay inside a hardware store) | signs the challenge in message 3, directly or inside a WebAuthn assertion |
+| Both | X25519 ephemeral keys `e_I`, `e_R`, one per handshake | the only Diffie-Hellman input |
+| Both, pairing only | 32-byte pairing key `PK` from an out-of-band pairing code | mixed into the handshake secret and MACs the transcript |
+| Both | 32-byte launch key `LK` from a full or pairing handshake | MACs the transcript of a resume handshake |
+
+The initiator knows `IK_R`'s public key in advance (from the pairing
+code, then recorded). The responder knows `DK`'s public key from its
+device table, or learns it during pairing.
+
+## Notation
+
+- `H(x)` is SHA-256. `||` is concatenation. Integers are big endian.
+- `L(label, ctx) = "grpcx-e2e/1 " || label || 0x00 || ctx` — every
+  derivation info, MAC input and signature input starts this way, so
+  no value made for one purpose is valid for another.
+- `Expand(K, label, ctx)` = HKDF-Expand-SHA256(PRK `K`, info
+  `L(label, ctx)`), 32 bytes unless stated.
+- `MAC(K, label, h)` = HMAC-SHA256(`K`, `L(label, h)`).
+- `Seal(K, aad, p)` = ChaCha20-Poly1305 with key `K`, an all-zero
+  nonce and associated data `aad`. Each handshake key seals exactly
+  one message.
+
+## Message 1, initiator → responder, 70 bytes, in the clear
+
+```
+0x01 | min u16 | cur u16 | pairing u8 (0 or 1) | e_I pub (32) | nonce_I (32)
+```
+
+`[min, cur]` is the initiator's version range. `pairing = 1` asks to
+pair and makes the responder mix `PK` into the handshake secret; the
+responder refuses it when it has no open pairing offer.
+
+## Message 2, responder → initiator, 215 bytes
+
+Header, in the clear (71 bytes):
+
+```
+0x02 | chosen u16 | min_R u16 | cur_R u16 | e_R pub (32) | nonce_R (32)
+```
+
+`chosen` is the highest version both ranges contain. The initiator
+recomputes it from its own range and `[min_R, cur_R]` and refuses any
+other value (downgrade).
+
+Key schedule (both sides):
+
+```
+dh        = X25519(e_I, e_R)                 refused when all zero
+HS        = HKDF-Expand(HKDF-Extract(salt = PK or 32 zero bytes, ikm = dh),
+                        L("handshake", ""))
+th_hello  = H(msg1 || header2)
+k_r2i     = Expand(HS, "hs r2i", th_hello)
+k_i2r     = Expand(HS, "hs i2r", th_hello)
+fin_R     = Expand(HS, "finished r", th_hello)
+fin_I     = Expand(HS, "finished i", th_hello)
+```
+
+Body, sealed: `Seal(k_r2i, aad = header2, body2)`, where `body2` is
+128 bytes:
+
+```
+IK_R pub (32) | sig_R (64) | finished_R (32)
+sig_R      = Ed25519(IK_R, L("responder signature", H(msg1 || header2 || IK_R pub)))
+finished_R = MAC(fin_R, "finished", H(msg1 || header2 || IK_R pub || sig_R))
+```
+
+The initiator checks, in order: `chosen`, the AEAD tag, that `IK_R
+pub` is the identity it expects, `sig_R`, `finished_R`. The identity
+is never visible to the relay.
+
+Let `T = msg1 || header2 || body2` (plaintext body).
+
+## Message 3, initiator → responder
+
+```
+0x03 | Seal(k_i2r, aad = 0x03, body3)        whole message at most 4096 bytes
+```
+
+`body3` starts with a kind byte. `prefix` below is the bytes of
+`body3` from the kind byte up to (not including) the proof or the
+resume MAC.
+
+| kind | body3 |
+|---|---|
+| 0 full | `0x00 \| id_len u8 (1..64) \| device id \| proof \| finished_I` |
+| 2 pair | `0x02 \| id_len u8 \| device id \| DK pub (65, uncompressed) \| proof \| pair_mac \| finished_I` |
+| 1 resume | `0x01 \| resume_id (16) \| resume_mac \| finished_I` |
+
+```
+challenge  = H(L("initiator proof", H(T || prefix)))
+proof      = 0x00 | r||s (64)                  ECDSA-P256-SHA256 over challenge (WebCrypto form)
+           | 0x01 | len u8 (1..72) | DER       same signature, DER (Secure Enclave, Keystore)
+           | 0x02 | len u16 | authenticatorData (<= 1024)
+                  | len u16 | clientDataJSON (<= 2048)
+                  | len u8 | DER signature     WebAuthn assertion whose challenge is `challenge`
+pair_mac   = MAC(PK, "pair",   H(T || body3 up to the end of proof))
+resume_mac = MAC(LK, "resume", H(T || prefix))
+finished_I = MAC(fin_I, "finished", H(T || body3 without finished_I))
+```
+
+The device signs `challenge`, which commits to message 1, message 2
+(including the responder's identity and signature) and the device's
+own id (and, when pairing, its public key). The device key is only
+needed here, so a hardware store that asks for biometrics asks once
+per full or pairing handshake; `ProofRequest::challenge()` hands the
+32 bytes out and `finish` / `finish_with` take the proof back.
+
+The responder checks, in order: the AEAD tag; `finished_I`; that the
+kind fits the handshake (pair if and only if message 1 asked to pair);
+then
+
+- full: the device id is in the device table; the proof form matches
+  the recorded one (signature or WebAuthn); the signature verifies with
+  the recorded key, or the WebAuthn assertion passes every check below;
+- pair: `pair_mac` with `PK`; the proof verifies with the `DK pub`
+  carried in the message (proof of possession);
+- resume: `resume_id` names a live launch; `resume_mac` with its `LK`.
+
+The responder must not send application data before these pass.
+
+### WebAuthn checks (WebAuthn Level 3 §7.2)
+
+`clientDataJSON` is a strict JSON object without duplicate members;
+`type == "webauthn.get"`; `challenge` equals base64url-without-padding
+of `challenge`; `origin` is one of the configured origins;
+`crossOrigin` is absent or false; `topOrigin` is absent;
+`authenticatorData` is at least 37 bytes, its `rpIdHash` is
+`H(rp id)`, the AT flag is clear, UP and UV are set; when the stored
+or the new signature counter is non-zero, the new one is greater; the
+DER signature verifies over `authenticatorData || H(clientDataJSON)`
+with the credential key. The new counter is returned for the caller
+to store.
+
+## Session keys
+
+```
+th_final  = H(T || body3)
+M         = Expand(HS, "master", th_final)
+k_i2r_app = Expand(M, "traffic i2r", "")
+k_r2i_app = Expand(M, "traffic r2i", "")
+exporter  = Expand(M, "exporter", "")
+LK        = Expand(M, "launch", "")             full and pairing only
+resume_id = first 16 bytes of Expand(M, "resume id", "")
+```
+
+A resume keeps the launch's `LK` and `resume_id`; its traffic keys
+still come from the new `dh`. `Session::export(label, ctx, out)`
+expands `exporter` with `L(label, H(ctx))`;
+`Session::confirmation_code()` is the first 8 exported bytes for label
+`"confirmation code"`, big endian, mod 10^6, for a person to compare on
+both screens while pairing.
+
+## Records
+
+Per direction and per stream id `s` (u32):
+
+```
+K_0       = Expand(k_dir_app, "stream", s)
+K_{g+1}   = Expand(K_g, "rekey", "")           K_g zeroed once K_{g+1} is installed
+record    = counter u64 | ciphertext | tag (16)
+nonce     = s u32 | counter u64
+aad       = counter u64
+generation of a counter = counter >> 24
+```
+
+- The sender's counter starts at 0 and only increases. After 2^24
+  records under one key, or one hour, it moves to the first counter of
+  the next generation and derives the next key. The receiver learns of
+  every key change from the counter alone.
+- The receiver accepts a record only if its counter is greater than
+  the last accepted one and its generation is the current one or the
+  next; a next-generation key is installed only after a record under
+  it authenticates. A refused record changes no state. Replayed,
+  reordered or generation-skipping records are refused.
+- Framing records on the transport is the caller's job.
+
+## What the relay learns
+
+Message 1 in full (including whether this is a pairing handshake and
+the version range), message 2's header, the lengths of message 3 and
+of every record, record counters (and therefore key generations), and
+timing. It learns neither identity, nor the device id, nor the
+resume id.
+
+## Known limits
+
+- The responder signs with an in-memory Ed25519 seed; the initiator's
+  key can live in hardware.
+- Secrets this module holds are zeroed on drop. Copies inside the
+  AEAD and HMAC implementations are not under its control.
+- The pairing key is single-use by convention: the caller closes the
+  pairing offer after one pairing handshake completes.

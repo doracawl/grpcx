@@ -17,7 +17,10 @@ surface: AEAD (`Aead` trait + `Aes128Gcm` / `Aes256Gcm` /
 Sig (`Sig` trait + `Ed25519` / `EcdsaP256`; `RsaPkcs1` / `RsaPss`
 deferred), Hash (`Hash` trait + `Sha256` / `Sha384` / `Sha512`),
 `Hmac<H>`, `Hkdf<H>` (with `extract` / `from_prk` / `expand` /
-`expand_label`), the TLS 1.3 connection wrapper (`TlsConfig` /
+`expand_label`), `Ed25519KeyPair`, ECDSA P-256 verification of DER
+and fixed signatures, the `e2e` end-to-end channel (handshake, resume,
+records, WebAuthn assertions; message flow in [`E2E.md`](E2E.md)), the
+TLS 1.3 connection wrapper (`TlsConfig` /
 `ClientHandshake` / `ServerHandshake` / `TlsConnection`), and the
 QUIC v1 key-derivation hooks (`quic::INITIAL_SALT_V1` /
 `initial_secret` / `hp_secret` / `key_iv_hp` / `PacketKeys`).
