@@ -1,13 +1,16 @@
-// Drives test/page.html in headless Chromium through Playwright.
+// Drives test/page.html in a headless browser through Playwright.
 // env: WS_PORT (web_test_server's ws-mux port), optional WT_URL and
-// WT_CERT_SHA256 (hex), PW_TOOLS (directory where `playwright` is installed).
+// WT_CERT_SHA256 (hex), PW_TOOLS (directory where `playwright` is installed),
+// BROWSER (chromium, the default, or webkit or firefox).
 
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 
-const { chromium } = createRequire(join(process.env.PW_TOOLS, "/"))("playwright");
+const engines = createRequire(join(process.env.PW_TOOLS, "/"))("playwright");
+const engine = engines[process.env.BROWSER ?? "chromium"];
+if (!engine) throw new Error(`unknown BROWSER ${process.env.BROWSER}`);
 const root = join(import.meta.dirname, "..");
 const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript" };
 
@@ -35,15 +38,21 @@ if (process.env.WT_URL) {
   console.log("# webtransport: not run (no WT_URL: no grpcx WebTransport server given)");
 }
 
-const browser = await chromium.launch();
+const browser = await engine.launch();
 let failed = 0;
 try {
   const page = await browser.newPage();
   page.on("console", (m) => console.log(`# console: ${m.text()}`));
   await page.goto(`${origin}/test/page.html`);
   await page.waitForFunction(() => window.suiteReady === true);
-  console.log(`# ${browser.version()}`);
+  console.log(`# ${engine.name()} ${browser.version()}`);
+  const hasWt = await page.evaluate(() => typeof WebTransport === "function");
   for (const c of cases) {
+    if (c.kind === "webtransport" && !hasWt) {
+      failed++;
+      console.log(`not ok ${c.label} connect: this browser has no WebTransport`);
+      continue;
+    }
     let out;
     try {
       out = await page.evaluate((cfg) => window.runCase(cfg), c);
