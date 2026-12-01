@@ -67,6 +67,15 @@ fn validate_connect_request_round_trip() {
 }
 
 #[test]
+fn validate_connect_request_takes_the_later_drafts_token() {
+    let mut h = build_connect_request_headers(b"x", b"/wt");
+    h[2].value = b"webtransport-h3".to_vec();
+    assert_eq!(validate_connect_request(&h).unwrap().1, b"/wt");
+    h[2].value = b"websocket".to_vec();
+    assert_eq!(validate_connect_request(&h), Err(Error::BadStreamFrame));
+}
+
+#[test]
 fn validate_connect_request_missing_protocol_rejected() {
     let h = vec![
         grpcx_h3::Header {
