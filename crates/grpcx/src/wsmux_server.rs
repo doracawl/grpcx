@@ -242,5 +242,8 @@ mod inbound;
 mod listen;
 
 #[cfg(test)]
+#[path = "wsmux_close_tests.rs"]
+mod close_tests;
+#[cfg(test)]
 #[path = "wsmux_server_tests.rs"]
 mod tests;

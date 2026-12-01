@@ -13,7 +13,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use grpcx::Metadata;
-use streaming_common::{Fixture, Kind, PLAIN, SERVICE, settle};
+use streaming_common::plain::PLAIN;
+use streaming_common::{Fixture, Kind, SERVICE, settle};
 
 /// A ws-mux client past an upgrade without windows.
 fn raw_client(addr: &str) -> TcpStream {

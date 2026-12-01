@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use grpcx::{Liveness, Metadata, Method, RpcError, RpcKind, StatusCode};
-use streaming_common::{Fixture, Kind, PLAIN, echo_once, method, settle};
+use streaming_common::plain::PLAIN;
+use streaming_common::{Fixture, Kind, echo_once, method, settle};
 
 /// Largest number of 1 KiB messages a stalled call may let its
 /// sender queue: the sender's queue, its transport buffers and

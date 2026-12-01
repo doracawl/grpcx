@@ -102,7 +102,7 @@ fn frames_after_a_reset_create_no_stream() {
 }
 
 /// A server connection past an upgrade without windows.
-fn unwindowed() -> WsMuxServerConn {
+pub(super) fn unwindowed() -> WsMuxServerConn {
     let mut conn = Server::new().accept_ws_mux();
     let (key, _) = derive_ws_entropy("test");
     let hs = grpcx_ws::Handshake {
@@ -214,88 +214,10 @@ fn an_unwindowed_body_holds_one_largest_message() {
     assert_eq!(conn.held_bodies(), 5 + MAX_MESSAGE);
 }
 
-/// The close frame among the server's output, as its code.
-fn close_code(out: &[Vec<u8>]) -> Option<u16> {
-    out.iter().find_map(|o| {
-        let (f, _) = grpcx_ws::decode_frame(o).ok()?;
-        if f.opcode != grpcx_ws::Opcode::Close {
-            return None;
-        }
-        let (code, _) = grpcx_ws::decode_close_payload(&f.payload).ok()?;
-        code.map(|c| c.to_u16())
-    })
-}
-
-/// A WS frame header declaring more than any call accepts closes
-/// the link with 1009 before its payload is buffered.
-#[test]
-fn an_oversized_ws_frame_closes_the_link() {
-    let mut conn = unwindowed();
-    // FIN + binary, masked, 64-bit length of 64 MiB, mask key
-    let mut head = alloc::vec![0x82u8, 0xFF];
-    head.extend_from_slice(&(64u64 << 20).to_be_bytes());
-    head.extend_from_slice(&[1, 2, 3, 4]);
-    let out = conn.pump(Some(&head)).unwrap();
-    assert_eq!(close_code(&out), Some(1009));
-    // after the Close the peer's bytes are dropped and nothing
-    // more is sent or dispatched
-    assert!(conn.closing());
-    assert!(conn.pump(Some(&[0u8; 4096])).unwrap().is_empty());
-    assert_eq!(conn.dispatch(&Server::new()).unwrap(), 0);
-    assert!(conn.pump(None).unwrap().is_empty());
-}
-
-/// Continuation frames that together pass the limit close the link
-/// too, each of them small enough on its own.
-#[test]
-fn an_oversized_fragmented_message_closes_the_link() {
-    let mut conn = unwindowed();
-    let piece = alloc::vec![0u8; 1 << 20];
-    let mut out = Vec::new();
-    for i in 0..8 {
-        let mut wire = Vec::new();
-        grpcx_ws::encode_frame(
-            &grpcx_ws::Frame {
-                fin: false,
-                opcode: if i == 0 {
-                    grpcx_ws::Opcode::Binary
-                } else {
-                    grpcx_ws::Opcode::Continuation
-                },
-                mask: Some([1, 2, 3, 4]),
-                payload: piece.clone(),
-                ..grpcx_ws::Frame::default()
-            },
-            &mut wire,
-        );
-        match conn.pump(Some(&wire)) {
-            Ok(o) => out.extend(o),
-            Err(_) => break,
-        }
-    }
-    assert_eq!(close_code(&out), Some(1009));
-}
-
 /// HEADERS on the reserved stream id 0 breaks the link (the mux
 /// frame decoder refuses it) instead of drawing an RST.
 #[test]
 fn headers_on_stream_zero_break_the_link() {
     let mut conn = unwindowed();
     assert!(conn.pump(Some(&headers(0))).is_err());
-}
-
-/// With liveness on, a connection still waiting for its upgrade
-/// sends no probe, so it parks until the death check, not for 0.
-#[test]
-fn an_unready_link_waits_for_its_death_check() {
-    use crate::transport_common::TcpServeConn;
-    use core::time::Duration;
-    let mut conn = Server::new().accept_ws_mux();
-    conn.set_link_liveness(Duration::from_millis(10), Duration::from_secs(10));
-    conn.pump(None).unwrap();
-    std::thread::sleep(Duration::from_millis(30));
-    conn.pump(None).unwrap();
-    assert!(!conn.is_ready());
-    let wait = TcpServeConn::next_wait(&conn).unwrap();
-    assert!(wait > Duration::from_secs(5), "parks for {wait:?}");
 }
