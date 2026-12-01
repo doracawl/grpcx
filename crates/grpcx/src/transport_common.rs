@@ -76,6 +76,20 @@ pub trait DatagramTransport {
         std::thread::yield_now();
         Ok(false)
     }
+
+    /// Queue `chunk` without waiting: what the socket takes now goes
+    /// out, the rest stays in the transport until [`flush`](Self::flush).
+    /// Default: [`send`](Self::send).
+    fn send_queued(&mut self, chunk: &[u8]) -> Result<(), RpcError> {
+        self.send(chunk)
+    }
+
+    /// Write what the socket takes now of the bytes
+    /// [`send_queued`](Self::send_queued) left; returns how many are
+    /// still queued. Default: nothing is ever queued.
+    fn flush(&mut self) -> Result<usize, RpcError> {
+        Ok(0)
+    }
 }
 
 // ============================================================
@@ -106,7 +120,12 @@ pub(crate) struct FdParker {
     target_os = "freebsd"
 ))]
 impl FdParker {
-    /// Watch `fd` for readability. The registration is
+    /// Watch `fd` for readability, see [`watch`](Self::watch).
+    pub(crate) fn new(fd: grpcx_io::RawFd) -> Result<Self, RpcError> {
+        Self::watch(fd, grpcx_io::Interest::READABLE)
+    }
+
+    /// Watch `fd` for `interest`. The registration is
     /// edge-shaped on both backends (`EV_CLEAR` /
     /// `EPOLLET`), which is lost-wakeup-safe here because
     /// every drive loop drains its socket to `WouldBlock`
@@ -114,12 +133,15 @@ impl FdParker {
     /// fresh edge, and an fd that is already readable at
     /// registration time delivers an initial event on both
     /// kernels.
-    pub(crate) fn new(fd: grpcx_io::RawFd) -> Result<Self, RpcError> {
+    pub(crate) fn watch(
+        fd: grpcx_io::RawFd,
+        interest: grpcx_io::Interest,
+    ) -> Result<Self, RpcError> {
         let poll =
             grpcx_io::Poll::new().map_err(|_| RpcError::Transport("reactor: create failed"))?;
         let mut src = grpcx_io::SourceFd::new(fd);
         poll.registry()
-            .register(&mut src, grpcx_io::Token(0), grpcx_io::Interest::READABLE)
+            .register(&mut src, grpcx_io::Token(0), interest)
             .map_err(|_| RpcError::Transport("reactor: register failed"))?;
         Ok(FdParker {
             poll,
@@ -649,114 +671,9 @@ impl crate::RpcChannel for ConnectedChannel {
     }
 }
 
-// ============================================================
-// TCP transport (byte-stream chunks through the same
-// DatagramTransport seam — the pumps are chunk-oriented,
-// TCP boundaries don't matter). Shared by h2c and
-// tcp-mux.
-// ============================================================
-
-/// Non-blocking TCP transport.
-pub struct TcpTransport {
-    stream: std::net::TcpStream,
-    buf: Box<[u8; 65536]>,
-    /// Reactor handle for the idle park; built on first
-    /// [`DatagramTransport::wait_readable`].
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd"
-    ))]
-    parker: Option<FdParker>,
-}
-
-impl TcpTransport {
-    /// Connect to `addr`.
-    pub fn connect(addr: &str) -> Result<Self, RpcError> {
-        let stream = std::net::TcpStream::connect(addr)
-            .map_err(|_| RpcError::Transport("tcp: connect failed"))?;
-        Self::from_stream(stream)
-    }
-
-    /// Wrap an accepted stream (server side).
-    pub fn from_stream(stream: std::net::TcpStream) -> Result<Self, RpcError> {
-        stream
-            .set_nonblocking(true)
-            .map_err(|_| RpcError::Transport("tcp: nonblocking failed"))?;
-        stream.set_nodelay(true).ok();
-        Ok(TcpTransport {
-            stream,
-            buf: Box::new([0u8; 65536]),
-            #[cfg(any(
-                target_os = "linux",
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "freebsd"
-            ))]
-            parker: None,
-        })
-    }
-}
-
-impl DatagramTransport for TcpTransport {
-    fn send(&mut self, chunk: &[u8]) -> Result<(), RpcError> {
-        use std::io::Write;
-        // Non-blocking write loop: a chunk larger than the
-        // free kernel send buffer hits WouldBlock mid-way
-        // (`write_all` would abort and corrupt the
-        // stream). Spin-yield until the peer drains —
-        // request-response shaped traffic guarantees a
-        // reader on the other side — with a stall cap for
-        // dead peers that stopped reading.
-        let mut off = 0;
-        let mut stalls = 0u32;
-        while off < chunk.len() {
-            match self.stream.write(&chunk[off..]) {
-                Ok(0) => return Err(RpcError::Transport("tcp: peer closed")),
-                Ok(n) => {
-                    off += n;
-                    stalls = 0;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if stalls >= 4_000_000 {
-                        return Err(RpcError::Transport("tcp: send stalled"));
-                    }
-                    stalls += 1;
-                    std::thread::yield_now();
-                }
-                Err(_) => return Err(RpcError::Transport("tcp: write failed")),
-            }
-        }
-        Ok(())
-    }
-    fn recv(&mut self) -> Result<Option<Vec<u8>>, RpcError> {
-        use std::io::Read;
-        match self.stream.read(&mut self.buf[..]) {
-            Ok(0) => Err(RpcError::Transport("tcp: peer closed")),
-            Ok(n) => Ok(Some(self.buf[..n].to_vec())),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
-            Err(_) => Err(RpcError::Transport("tcp: read failed")),
-        }
-    }
-
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd"
-    ))]
-    fn wait_readable(&mut self, timeout: core::time::Duration) -> Result<bool, RpcError> {
-        use std::os::fd::AsRawFd;
-        if self.parker.is_none() {
-            self.parker = Some(FdParker::new(self.stream.as_raw_fd())?);
-        }
-        if let Some(p) = self.parker.as_mut() {
-            p.park(timeout)?;
-        }
-        Ok(true)
-    }
-}
+#[path = "tcp_transport.rs"]
+mod tcp_transport;
+pub use tcp_transport::TcpTransport;
 
 #[cfg(any(
     feature = "transport-h2",

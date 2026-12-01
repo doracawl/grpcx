@@ -16,7 +16,13 @@ use alloc::string::ToString;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
+use grpcx_io::Interest;
 use grpcx_ws::{Handshake, Reassembler, ReassemblyOutput};
+
+/// Socket reads one round decodes before it looks at the calls.
+const READS_PER_ROUND: usize = 16;
+/// Bytes queued for the socket past which calls stop producing.
+const SEND_HIGH: usize = 1 << 20;
 
 struct WsLink {
     in_buf: Vec<u8>,
@@ -97,12 +103,17 @@ async fn drive<T: DatagramTransport>(
             if link.stop.load(Ordering::Acquire) {
                 break RpcError::Transport("stream: channel closed");
             }
-            match ws.round(&link, &mut t) {
-                Ok(true) => continue,
-                Ok(false) => {}
+            let backlog = match ws.round(&link, &mut t) {
+                Ok((true, _)) => continue,
+                Ok((false, backlog)) => backlog,
                 Err(e) => break e,
-            }
-            let either = grpcx_rt::race(grpcx_rt::readable(fd), link.wake.notified());
+            };
+            let interest = if backlog > 0 {
+                Interest::READABLE.add(Interest::WRITABLE)
+            } else {
+                Interest::READABLE
+            };
+            let either = grpcx_rt::race(grpcx_rt::ready(fd, interest), link.wake.notified());
             match ws.liveness.next_wait() {
                 Some(d) => {
                     let _ = grpcx_rt::timeout(d.max(core::time::Duration::from_millis(1)), either)
@@ -128,19 +139,33 @@ impl WsLink {
         ((self.mask >> 32) as u32).to_be_bytes()
     }
 
-    fn round<T: DatagramTransport>(&mut self, link: &Link, t: &mut T) -> Result<bool, RpcError> {
+    /// Read, decode and send as far as the socket allows.
+    /// Inbound bytes are decoded chunk by chunk, so the link holds
+    /// at most one partial frame past a chunk; call data is
+    /// produced only while the send backlog is below
+    /// [`SEND_HIGH`]. Returns whether anything moved, and the
+    /// bytes still queued for the socket.
+    fn round<T: DatagramTransport>(
+        &mut self,
+        link: &Link,
+        t: &mut T,
+    ) -> Result<(bool, usize), RpcError> {
+        let before = t.flush()?;
         let mut progressed = false;
         let mut out: Vec<Vec<u8>> = Vec::new();
-        while let Some(chunk) = t.recv()? {
+        for _ in 0..READS_PER_ROUND {
+            let Some(chunk) = t.recv()? else { break };
             progressed = true;
             self.liveness.on_inbound();
             self.in_buf.extend_from_slice(&chunk);
-        }
-        if !self.open {
-            self.upgrade(link)?;
+            if !self.open {
+                self.upgrade(link)?;
+            }
+            if self.open {
+                self.drain(&mut out)?;
+            }
         }
         if self.open {
-            self.drain(&mut out)?;
             for o in link.take_opens() {
                 let sid = self.next_sid;
                 self.next_sid += 2;
@@ -150,7 +175,9 @@ impl WsLink {
                     .insert(sid, o.shared, true, RecvStream::default());
                 progressed = true;
             }
-            progressed |= self.calls.flush(&mut out);
+            if before < SEND_HIGH {
+                progressed |= self.calls.flush(&mut out);
+            }
         }
         if self.liveness.check(self.open, "ws-mux: link dead")? {
             out.push(encode_mux_frame(0, MUX_PING, false, &[]));
@@ -158,9 +185,10 @@ impl WsLink {
         progressed |= !out.is_empty();
         for f in out {
             let mask = self.next_mask();
-            t.send(&binary_frame(f, Some(mask)))?;
+            t.send_queued(&binary_frame(f, Some(mask)))?;
         }
-        Ok(progressed)
+        let backlog = t.flush()?;
+        Ok((progressed || backlog < before, backlog))
     }
 
     fn upgrade(&mut self, link: &Link) -> Result<(), RpcError> {
@@ -203,5 +231,50 @@ impl WsLink {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::collections::VecDeque;
+
+    /// Chunks a peer sent, handed out one per read.
+    struct Chunks(VecDeque<Vec<u8>>);
+
+    impl DatagramTransport for Chunks {
+        fn send(&mut self, _: &[u8]) -> Result<(), RpcError> {
+            Ok(())
+        }
+        fn recv(&mut self) -> Result<Option<Vec<u8>>, RpcError> {
+            Ok(self.0.pop_front())
+        }
+    }
+
+    /// A burst far larger than a round is decoded as it is read:
+    /// the link never buffers more than a few chunks of it.
+    #[test]
+    fn a_burst_is_decoded_as_it_is_read() {
+        let pong = binary_frame(encode_mux_frame(0, MUX_PONG, false, &[9; 1000]), None);
+        let chunk: Vec<u8> = (0..64).flat_map(|_| pong.iter().copied()).collect();
+        let mut t = Chunks((0..200).map(|_| chunk.clone()).collect());
+        let (key, mask) = derive_ws_entropy("test");
+        let mut ws = WsLink {
+            in_buf: Vec::new(),
+            reasm: Reassembler::new(),
+            open: true,
+            key,
+            mask,
+            next_sid: 1,
+            calls: MuxCalls::new(true),
+            liveness: LinkLiveness::new(),
+        };
+        let link = Link::new();
+        let mut peak = 0;
+        while !t.0.is_empty() {
+            ws.round(&link, &mut t).unwrap();
+            peak = peak.max(ws.in_buf.capacity());
+        }
+        assert!(peak <= 4 * chunk.len(), "buffered {peak} bytes");
     }
 }

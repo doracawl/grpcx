@@ -21,6 +21,7 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
+use grpcx_io::Interest;
 use grpcx_rt::Notify;
 
 /// What the accept loop needs from one server-side
@@ -52,10 +53,17 @@ pub(crate) fn serve_tcp_until<C: TcpServeConn + Send + 'static>(
     serve_tcp_until_with(server, addr, stop, accept, TcpTransport::from_stream)
 }
 
+/// Bytes a connection may have queued for a socket that does
+/// not take them before it stops reading and producing: a peer
+/// that stops reading then holds back only its own connection.
+const SEND_HIGH: usize = 1 << 20;
+
 /// One connection's serve task: drain → pump → dispatch →
-/// flush, then park (see the module notes). Peer errors end the
-/// task — a client hanging up is lifecycle, not failure — and a
-/// poisoned connection does not take the server down.
+/// flush, then park (see the module notes). Writes never wait:
+/// what the socket refuses stays queued, and the task parks for
+/// room while it has a backlog. Peer errors end the task — a
+/// client hanging up is lifecycle, not failure — and a poisoned
+/// connection does not take the server down.
 async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
     mut t: T,
     mut conn: C,
@@ -74,33 +82,9 @@ async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
     let max_idle = server.max_connection_idle();
     let mut last_active = std::time::Instant::now();
     while !task.stop.load(Ordering::Relaxed) {
-        let mut progressed = false;
-        loop {
-            match t.recv() {
-                Ok(Some(chunk)) => {
-                    progressed = true;
-                    last_active = std::time::Instant::now();
-                    let Ok(outs) = conn.pump(Some(&chunk)) else {
-                        return;
-                    };
-                    for out in outs {
-                        if t.send(&out).is_err() {
-                            return;
-                        }
-                    }
-                }
-                Ok(None) => break,
-                Err(_) => return,
-            }
-        }
-        match conn.dispatch(&server) {
-            Ok(0) => {}
-            Ok(_) => {
-                progressed = true;
-                last_active = std::time::Instant::now();
-            }
-            Err(_) => return,
-        }
+        let Ok(round) = serve_round(&mut t, &mut conn, &server, &mut last_active) else {
+            return;
+        };
         let mut wait = conn.next_wait();
         if let Some(budget) = max_idle {
             let Some(left) = budget.checked_sub(last_active.elapsed()) else {
@@ -108,20 +92,16 @@ async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
             };
             wait = Some(wait.map_or(left, |w| w.min(left)));
         }
-        let Ok(outs) = conn.pump(None) else {
-            return;
-        };
-        for out in outs {
-            progressed = true;
-            if t.send(&out).is_err() {
-                return;
-            }
-        }
-        if progressed {
+        if round.progressed {
             grpcx_rt::yield_now().await;
             continue;
         }
-        let either = grpcx_rt::race(grpcx_rt::readable(fd), task.wake.notified());
+        let interest = match round.backlog {
+            0 => Interest::READABLE,
+            n if n >= SEND_HIGH => Interest::WRITABLE,
+            _ => Interest::READABLE.add(Interest::WRITABLE),
+        };
+        let either = grpcx_rt::race(grpcx_rt::ready(fd, interest), task.wake.notified());
         match wait {
             Some(d) => {
                 let _ = grpcx_rt::timeout(d.max(Duration::from_millis(1)), either).await;
@@ -132,6 +112,48 @@ async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
         }
         task.wakeups.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+struct Round {
+    progressed: bool,
+    /// Bytes still queued for the socket.
+    backlog: usize,
+}
+
+/// Flush, read and dispatch as far as the send backlog allows.
+fn serve_round<C: TcpServeConn, T: DatagramTransport>(
+    t: &mut T,
+    conn: &mut C,
+    server: &crate::Server,
+    last_active: &mut std::time::Instant,
+) -> Result<Round, RpcError> {
+    let before = t.flush()?;
+    let mut backlog = before;
+    let mut progressed = false;
+    while backlog < SEND_HIGH {
+        let Some(chunk) = t.recv()? else { break };
+        progressed = true;
+        *last_active = std::time::Instant::now();
+        for out in conn.pump(Some(&chunk))? {
+            t.send_queued(&out)?;
+        }
+        backlog = t.flush()?;
+    }
+    if backlog < SEND_HIGH && conn.dispatch(server)? > 0 {
+        progressed = true;
+        *last_active = std::time::Instant::now();
+    }
+    for out in conn.pump(None)? {
+        progressed = true;
+        t.send_queued(&out)?;
+    }
+    backlog = t.flush()?;
+    // bytes leaving the backlog are progress too
+    progressed |= backlog < before;
+    Ok(Round {
+        progressed,
+        backlog,
+    })
 }
 
 /// What every connection task gets from the accept loop.

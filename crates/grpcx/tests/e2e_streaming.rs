@@ -254,3 +254,74 @@ fn plain_call_collects_within_a_cap() {
         other => panic!("10 MiB of requests: {other:?}"),
     }
 }
+
+/// A raw ws-mux client that opens `calls` Flood calls on a
+/// windowed link and then never reads.
+fn stuck_peer(addr: &str, calls: u32) -> std::net::TcpStream {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    let hs = grpcx_ws::Handshake {
+        request_key: "dGhlIHNhbXBsZSBub25jZQ==".into(),
+        subprotocols: vec![grpcx::WS_MUX_WINDOW_PROTOCOL.into()],
+        ..grpcx_ws::Handshake::default()
+    };
+    let req = grpcx_ws::perform_client_handshake_request(addr, "/grpcx-ws-mux", &hs);
+    s.write_all(req.as_bytes()).unwrap();
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        s.read_exact(&mut b).unwrap();
+        head.push(b[0]);
+    }
+    let h = grpcx::encode_request_headers(
+        streaming_common::SERVICE,
+        "Flood",
+        "loopback",
+        &Metadata::default(),
+    );
+    for i in 0..calls {
+        let f = grpcx::encode_mux_frame(
+            2 * i + 1,
+            grpcx::MUX_HEADERS,
+            false,
+            &grpcx::encode_header_list(&h),
+        );
+        let mut wire = Vec::new();
+        grpcx_ws::encode_frame(
+            &grpcx_ws::Frame {
+                fin: true,
+                rsv1: false,
+                rsv2: false,
+                rsv3: false,
+                opcode: grpcx_ws::Opcode::Binary,
+                mask: Some([1, 2, 3, 4]),
+                payload: f,
+            },
+            &mut wire,
+        );
+        s.write_all(&wire).unwrap();
+    }
+    s
+}
+
+/// Peers that stop reading while the server has megabytes for
+/// them, more of them than the server has worker threads, park
+/// their connections instead of occupying the workers: another
+/// client's calls keep their usual latency.
+#[test]
+fn stuck_peers_do_not_stall_the_server() {
+    let f = Fixture::start(Kind::WsMux);
+    let ch = f.connect(None);
+    let stuck: Vec<_> = (0..12).map(|_| stuck_peer(&f.addr, 32)).collect();
+    // let the server fill their sockets
+    settle(Duration::from_millis(500), Duration::from_secs(20), || {
+        f.state.flood_sent.load(Ordering::Relaxed)
+    });
+    let t0 = std::time::Instant::now();
+    for _ in 0..20 {
+        echo_once(&ch).unwrap();
+    }
+    let took = t0.elapsed();
+    assert!(took < Duration::from_secs(1), "20 echoes took {took:?}");
+    drop(stuck);
+}
