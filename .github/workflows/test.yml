@@ -75,6 +75,18 @@ jobs:
           rustup default stable
           rustup target add ${{ matrix.target }}
 
+      # ring compiles C for the target: the aarch64 build needs a cross gcc
+      - name: Install aarch64 cross C toolchain
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          {
+            echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc"
+            echo "AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar"
+            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc"
+          } >> "$GITHUB_ENV"
+
       - name: Cache cargo + target
         uses: actions/cache@v4
         with:
