@@ -99,7 +99,7 @@ pub(crate) fn encode(frame: &Frame, out: &mut Vec<u8>) {
 // Decode.
 // ============================================================
 
-pub(crate) fn decode(bytes: &[u8]) -> Result<(Frame, usize), WsError> {
+pub(crate) fn decode(bytes: &[u8], max_payload: usize) -> Result<(Frame, usize), WsError> {
     if bytes.len() < 2 {
         return Err(WsError::Truncated);
     }
@@ -157,6 +157,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(Frame, usize), WsError> {
         // unreachable but keeps the match exhaustive.
         _ => return Err(WsError::PayloadTooLarge),
     };
+
+    // judged on the declared length, before the payload arrives
+    if length > max_payload {
+        return Err(WsError::PayloadTooLarge);
+    }
 
     // Control-frame constraints (RFC 6455 § 5.5): FIN
     // must be 1, payload must be ≤ 125 bytes. Enforced at
