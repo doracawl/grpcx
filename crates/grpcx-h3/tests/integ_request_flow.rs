@@ -4,7 +4,7 @@
 //! zero, and reading the body lets the rest through.
 
 use grpcx_crypto::TlsConfig;
-use grpcx_h3::{Connection as H3Connection, Header, Settings};
+use grpcx_h3::{Connection as H3Connection, Header, RequestStream, Settings};
 use grpcx_quic::{QuicConnection, TransportParams};
 use rcgen::{CertificateParams, KeyPair, PKCS_ED25519};
 
@@ -53,6 +53,11 @@ impl Pair {
     }
 
     fn cycle(&mut self) {
+        self.try_cycle().unwrap();
+    }
+
+    /// One round trip; `Err`: the server refused what it got.
+    fn try_cycle(&mut self) -> Result<(), grpcx_h3::Error> {
         let mut a = Vec::new();
         for dg in self.to_c.drain(..) {
             a.extend(self.client.pump(Some(&dg)).unwrap());
@@ -60,11 +65,61 @@ impl Pair {
         a.extend(self.client.pump(None).unwrap());
         let mut b = Vec::new();
         for dg in self.to_s.drain(..) {
-            b.extend(self.server.pump(Some(&dg)).unwrap());
+            b.extend(self.server.pump(Some(&dg))?);
         }
-        b.extend(self.server.pump(None).unwrap());
+        b.extend(self.server.pump(None)?);
         self.to_s = a;
         self.to_c = b;
+        Ok(())
+    }
+
+    /// A request the server accepted, with a body cap of `cap`.
+    fn capped_request(&mut self, cap: usize) -> (RequestStream, RequestStream) {
+        let req = self
+            .client
+            .send_request(&[
+                h(b":method", b"POST"),
+                h(b":scheme", b"https"),
+                h(b":path", b"/svc/Method"),
+                h(b":authority", b"loopback.example"),
+            ])
+            .unwrap();
+        for _ in 0..16 {
+            self.cycle();
+            if let Some(srv) = self.server.accept_request().unwrap() {
+                self.server.set_request_body_cap(&srv, cap);
+                return (req, srv);
+            }
+        }
+        panic!("request not accepted");
+    }
+
+    /// Write `bytes` on the client's side of `req` as its send
+    /// buffer takes them, cycling meanwhile, and return the most
+    /// bytes the server held unparsed for `srv`; stops at the
+    /// first server error.
+    fn write_raw(
+        &mut self,
+        req: &RequestStream,
+        srv: &RequestStream,
+        bytes: &[u8],
+    ) -> Result<usize, grpcx_h3::Error> {
+        let (mut off, mut max_unparsed) = (0, 0);
+        for _ in 0..2000 {
+            if off < bytes.len() {
+                off += self
+                    .client
+                    .write_stream_raw(req.stream_id(), &bytes[off..], false)
+                    .unwrap();
+            }
+            self.try_cycle()?;
+            max_unparsed = max_unparsed.max(self.server.unparsed_request_bytes(srv));
+            if off == bytes.len() && self.to_s.is_empty() && self.to_c.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(off, bytes.len(), "the client could not write it all");
+        Ok(max_unparsed)
     }
 }
 
@@ -209,4 +264,47 @@ fn a_body_cap_bounds_a_large_data_frame() {
         wire < 4096 + 4 * WINDOW as usize,
         "the client sent {wire} bytes into a body nobody reads"
     );
+}
+
+/// A frame type and a 4-byte length, as varints (RFC 9000 §16).
+fn frame_head(ty: u8, len: u32) -> Vec<u8> {
+    let mut v = vec![ty];
+    v.extend_from_slice(&(len | 0x8000_0000).to_be_bytes());
+    v
+}
+
+/// A reserved-type frame far larger than the body cap streams
+/// through like DATA instead of waiting whole, and the request
+/// carries on after it.
+#[test]
+fn a_large_reserved_frame_is_skipped_as_it_arrives() {
+    let mut p = Pair::new();
+    let (req, srv) = p.capped_request(4096);
+    // 0x21 is a reserved type (0x1f * N + 0x21, RFC 9114 §7.2.8)
+    let mut bytes = frame_head(0x21, 1 << 20);
+    bytes.extend(vec![9u8; 1 << 20]);
+    let held = p.write_raw(&req, &srv, &bytes).unwrap();
+    assert!(held <= 4096 + 16, "the server held {held} unparsed bytes");
+    p.client.write_data(&req, b"after").unwrap();
+    for _ in 0..16 {
+        p.cycle();
+    }
+    let mut got = Vec::new();
+    p.server.read_data(&srv, &mut got).unwrap();
+    assert_eq!(got, b"after");
+}
+
+/// A HEADERS frame (here trailers, the body still empty) declaring
+/// more than the body cap is refused from its header, before the
+/// server buffers it.
+#[test]
+fn a_headers_frame_past_the_cap_is_refused() {
+    let mut p = Pair::new();
+    let (req, srv) = p.capped_request(4096);
+    let mut bytes = frame_head(0x01, 1 << 20);
+    bytes.extend(vec![0u8; 1 << 20]);
+    match p.write_raw(&req, &srv, &bytes) {
+        Err(e) => assert_eq!(e, grpcx_h3::Error::BadFrame),
+        Ok(held) => panic!("the server took the frame, holding up to {held} bytes"),
+    }
 }

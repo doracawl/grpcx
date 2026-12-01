@@ -41,6 +41,14 @@ impl Connection {
         st.received_headers.as_deref()
     }
 
+    /// Bytes of `stream` taken from QUIC but not parsed yet: a
+    /// frame header, or a HEADERS frame still arriving.
+    pub fn unparsed_request_bytes(&self, stream: &RequestStream) -> usize {
+        self.requests
+            .get(&stream.sid.0)
+            .map_or(0, |st| st.in_buf.len())
+    }
+
     /// `false` once `stream` was closed or reset.
     pub fn request_exists(&self, stream: &RequestStream) -> bool {
         self.requests.contains_key(&stream.sid.0)

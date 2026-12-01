@@ -154,18 +154,17 @@ struct RequestState {
     body_fin: bool,
     received_headers: Option<Vec<Header>>,
     headers_dispatched: bool,
-    /// Trailing HEADERS section (the second HEADERS frame
-    /// on the stream — RFC 9114 §4.1 allows
-    /// `HEADERS DATA* HEADERS`). gRPC carries
-    /// `grpc-status` here. v1.3 layer-up patch for L10.
+    /// Trailing HEADERS section (RFC 9114 §4.1 `HEADERS DATA*
+    /// HEADERS`); gRPC carries `grpc-status` here.
     received_trailers: Option<Vec<Header>>,
     trailers_dispatched: bool,
-    /// Unread body and unparsed bytes past which no more are
-    /// taken from QUIC (`None`: unbounded).
+    /// Unread plus unparsed bytes past which QUIC is not read (`None`: unbounded).
     body_cap: Option<usize>,
-    /// Payload bytes of the current DATA frame still to come;
-    /// they go to `body` as they arrive, not through `in_buf`.
-    data_left: u64,
+    /// Payload bytes of the current DATA frame (into `body`) or
+    /// other non-HEADERS frame (dropped, `skip_payload`) still to
+    /// come; neither goes through `in_buf`.
+    payload_left: u64,
+    skip_payload: bool,
 }
 
 impl Connection {

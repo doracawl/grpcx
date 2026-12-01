@@ -1,11 +1,15 @@
 //! Moving a request stream's bytes from QUIC into its state: DATA
-//! payload goes to the body as it arrives, other frames are
+//! payload goes to the body as it arrives, frames of other types
+//! than HEADERS are skipped as they arrive, and HEADERS frames are
 //! decoded once whole.
 
 use super::Connection;
 use crate::{Error, Frame, decode_frame};
 use alloc::vec::Vec;
 use grpcx_quic::StreamId;
+
+/// Longest frame header: a type and a length varint.
+const MAX_FRAME_HEAD: usize = 16;
 
 impl Connection {
     /// Drain L4 bytes for one already-registered bidi `sid` into
@@ -19,19 +23,12 @@ impl Connection {
         // Deferred-drain cursor: draining `in_buf` once per frame
         // memmoved the whole tail every time; drain once on exit.
         let mut consumed: usize = 0;
-        while let Some(frame) = self.next_request_frame(sid, &mut consumed) {
-            match frame {
-                Frame::Headers {
-                    encoded_field_section,
-                } => self.on_request_headers(sid, encoded_field_section)?,
-                Frame::Data { payload } => {
-                    let st = self.requests.get_mut(&sid).expect("registered sid");
-                    st.body.extend_from_slice(&payload);
-                }
-                // Forward-compat: unknown / reserved frame types
-                // on request streams are reserved-skip per RFC
-                // 9114 §7.2.8.
-                _ => {}
+        while let Some(frame) = self.next_request_frame(sid, &mut consumed)? {
+            if let Frame::Headers {
+                encoded_field_section,
+            } = frame
+            {
+                self.on_request_headers(sid, encoded_field_section)?;
             }
         }
         if consumed > 0 {
@@ -54,11 +51,13 @@ impl Connection {
                 self.quic
                     .read_stream_max(StreamId(sid), &mut st.in_buf, cap - held)
             }
-            // DATA never waits in `in_buf`, so this is one frame of
-            // another type larger than the cap: let it complete
+            // only a HEADERS frame waits whole in `in_buf`, and one
+            // longer than the cap is refused from its header: with
+            // nothing else held, let one up to the cap complete
             Some(cap) if st.body.is_empty() => {
+                let room = (cap + MAX_FRAME_HEAD).saturating_sub(st.in_buf.len());
                 self.quic
-                    .read_stream_max(StreamId(sid), &mut st.in_buf, cap)
+                    .read_stream_max(StreamId(sid), &mut st.in_buf, room)
             }
             Some(_) => (0, false),
         };
@@ -67,39 +66,57 @@ impl Connection {
         }
     }
 
-    /// Move DATA payload from `in_buf[*consumed..]` into the body
-    /// and return the next whole frame of another type, if any.
-    fn next_request_frame(&mut self, sid: u64, consumed: &mut usize) -> Option<Frame> {
+    /// Move DATA payload from `in_buf[*consumed..]` into the body,
+    /// drop the payload of frames other than HEADERS (unexpected or
+    /// reserved types, RFC 9114 §7.2.8 and §9), and return the next
+    /// whole HEADERS frame, if any. A HEADERS frame longer than the
+    /// body cap is a FRAME_ERROR.
+    fn next_request_frame(
+        &mut self,
+        sid: u64,
+        consumed: &mut usize,
+    ) -> Result<Option<Frame>, Error> {
         let st = self.requests.get_mut(&sid).expect("registered sid");
         loop {
-            if st.data_left > 0 {
+            if st.payload_left > 0 {
                 let avail = st.in_buf.len() - *consumed;
-                let n = st.data_left.min(avail as u64) as usize;
+                let n = st.payload_left.min(avail as u64) as usize;
                 if n == 0 {
-                    return None;
+                    return Ok(None);
                 }
-                // split borrow: body and in_buf are disjoint fields
-                let (body, in_buf) = (&mut st.body, &st.in_buf);
-                body.extend_from_slice(&in_buf[*consumed..*consumed + n]);
+                if !st.skip_payload {
+                    // split borrow: body and in_buf are disjoint fields
+                    let (body, in_buf) = (&mut st.body, &st.in_buf);
+                    body.extend_from_slice(&in_buf[*consumed..*consumed + n]);
+                }
                 *consumed += n;
-                st.data_left -= n as u64;
+                st.payload_left -= n as u64;
                 continue;
             }
             let mut cursor: &[u8] = &st.in_buf[*consumed..];
             let before_len = cursor.len();
-            if let Ok(ty) = crate::varint::read_varint(&mut cursor)
-                && ty == crate::frame::TYPE_DATA
-            {
-                // header incomplete: wait for more bytes
-                let len = crate::varint::read_varint(&mut cursor).ok()?;
+            // a header still incomplete waits for more bytes
+            let (Ok(ty), Ok(len)) = (
+                crate::varint::read_varint(&mut cursor),
+                crate::varint::read_varint(&mut cursor),
+            ) else {
+                return Ok(None);
+            };
+            if ty != crate::frame::TYPE_HEADERS {
                 *consumed += before_len - cursor.len();
-                st.data_left = len;
+                st.payload_left = len;
+                st.skip_payload = ty != crate::frame::TYPE_DATA;
                 continue;
             }
+            if st.body_cap.is_some_and(|cap| len > cap as u64) {
+                return Err(Error::BadFrame);
+            }
             let mut cursor: &[u8] = &st.in_buf[*consumed..];
-            let f = decode_frame(&mut cursor).ok()?;
+            let Ok(f) = decode_frame(&mut cursor) else {
+                return Ok(None);
+            };
             *consumed += before_len - cursor.len();
-            return Some(f);
+            return Ok(Some(f));
         }
     }
 
