@@ -46,10 +46,13 @@ impl StreamingService for Soak {
                     tx.send(&m).await.map_err(cancelled)?;
                 }
             }),
-            // never reads; ends when the call is torn down
+            // never reads: waits on a signal nobody sends (the wait
+            // keeps the task registered, so it is not dropped)
             _ => Box::pin(async move {
-                let _keep = (tx, rx);
-                core::future::pending::<Result<Metadata, Status>>().await
+                let never = grpcx_rt::Notify::new();
+                never.notified().await;
+                drop((tx, rx));
+                Ok(Metadata::default())
             }),
         }
     }
