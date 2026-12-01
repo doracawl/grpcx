@@ -9,7 +9,6 @@ use crate::frame::Frame;
 use crate::frame::encode_frame;
 use crate::initial::Side;
 use crate::stream_state::StreamState;
-use crate::wire::is_pseudo_stream;
 use crate::{Error, StreamId};
 use alloc::vec::Vec;
 use core::ops::Bound;
@@ -166,8 +165,8 @@ impl Connection {
             if (packet.len() - header_len) + FRAME_OVERHEAD >= budget {
                 break;
             }
-            if is_pseudo_stream(sid) || st.reset_sent {
-                continue; // internal, or cancelled: no more STREAM frames
+            if st.reset_sent {
+                continue; // cancelled: no more STREAM frames
             }
             if st.send_is_empty() && !(st.sent_fin && !st.fin_sent_on_wire) {
                 continue;

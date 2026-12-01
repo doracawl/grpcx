@@ -34,9 +34,13 @@ pub fn build_connect_request_headers(authority: &[u8], path: &[u8]) -> Vec<Heade
 }
 
 /// Build the response header section for an accepted CONNECT
-/// (server emits this).
+/// (server emits this): `200` plus the draft-02 version header
+/// Chrome requires.
 pub fn build_connect_response_headers() -> Vec<Header> {
-    vec![h(b":status", b"200")]
+    vec![
+        h(b":status", b"200"),
+        h(b"sec-webtransport-http3-draft", b"draft02"),
+    ]
 }
 
 /// Validate an incoming request header section as a WebTransport

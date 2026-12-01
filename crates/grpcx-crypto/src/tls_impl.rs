@@ -18,6 +18,7 @@ use std::io::{Read, Write};
 /// the wrapper). The server side is `Arc<ServerConfig>` directly
 /// since ALPN is mutable in place via `Arc::make_mut` and the cert
 /// chain is set at construction.
+#[derive(Clone)]
 pub(super) enum ConfigInner {
     Client {
         roots: RootCertStore,

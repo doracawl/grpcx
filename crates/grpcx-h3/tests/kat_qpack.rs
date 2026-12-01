@@ -145,14 +145,39 @@ fn signed_delta_base_rejected() {
 }
 
 #[test]
-fn huffman_value_rejected() {
+fn huffman_value_decodes() {
+    // Literal w/ Literal Name "x" (H=0), value H=1: RFC 7541
+    // C.4.1's Huffman form of "www.example.com".
+    let mut wire = vec![0x00u8, 0x00, 0b0010_0001, b'x', 0b1000_1100];
+    wire.extend_from_slice(&[
+        0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff,
+    ]);
+    let got = decode_field_section(&wire).unwrap();
+    assert_eq!(got[0].value, b"www.example.com");
+}
+
+#[test]
+fn huffman_literal_name_decodes() {
+    // Literal w/ Literal Name, N=0, H=1, name-len=6: RFC 7541
+    // C.4.3's Huffman form of "custom-key" is 8 bytes, so use
+    // the 3-bit prefix continuation (7 + 1).
+    let mut wire = vec![0x00u8, 0x00, 0b0010_1111, 0x01];
+    wire.extend_from_slice(&[0x25, 0xa8, 0x49, 0xe9, 0x5b, 0xa9, 0x7d, 0x7f]);
+    wire.extend_from_slice(&[0x01, b'v']);
+    let got = decode_field_section(&wire).unwrap();
+    assert_eq!(got[0].name, b"custom-key");
+    assert_eq!(got[0].value, b"v");
+}
+
+#[test]
+fn huffman_value_with_bad_padding_rejected() {
     // Valid prefix (0,0,0), then Literal w/ Literal Name with
-    // an H=1 value string. Name = "x" (1 byte, H=0), Value
-    // string starts with `1xxxxxxx` (H=1).
+    // an H=1 value string whose one byte decodes to `s` and
+    // leaves padding that is not the EOS prefix.
     let wire = [
         0x00u8,      // RIC=0
         0x00,        // S=0, Delta-Base=0
-        0b0010_1001, // Literal w/ Literal Name, N=0, H=0, name-len=1
+        0b0010_0001, // Literal w/ Literal Name, N=0, H=0, name-len=1
         b'x',
         0b1000_0001, // value: H=1, len=1
         b'A',

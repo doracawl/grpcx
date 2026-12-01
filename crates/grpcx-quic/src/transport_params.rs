@@ -10,6 +10,7 @@ use crate::Error;
 use crate::varint::{MAX_VARINT, read_varint, write_varint};
 use alloc::vec::Vec;
 
+const ID_MAX_IDLE_TIMEOUT: u64 = 0x01;
 const ID_INITIAL_MAX_DATA: u64 = 0x04;
 const ID_INITIAL_MAX_STREAM_DATA_BIDI_LOCAL: u64 = 0x05;
 const ID_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE: u64 = 0x06;
@@ -109,6 +110,19 @@ impl TransportParams {
         out
     }
 
+    /// [`encode`](Self::encode) plus `max_idle_timeout` (RFC
+    /// 9000 §18.2, milliseconds), for a server that enforces an
+    /// idle bound and lets the peer know.
+    pub fn encode_with_max_idle_timeout(&self, ms: u64) -> Vec<u8> {
+        let mut out = self.encode();
+        let mut val = [0u8; 8];
+        let n = write_varint(ms.min(MAX_VARINT), &mut val).expect("clamped to MAX_VARINT");
+        push_varint(&mut out, ID_MAX_IDLE_TIMEOUT);
+        push_varint(&mut out, n as u64);
+        out.extend_from_slice(&val[..n]);
+        out
+    }
+
     /// Decode an extension body. Absent parameters take the
     /// RFC default of 0; unknown ids are skipped.
     ///
@@ -171,6 +185,18 @@ fn push_varint(out: &mut Vec<u8>, v: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_timeout_rides_along_and_is_skipped_on_decode() {
+        let p = TransportParams::default();
+        let b = p.encode_with_max_idle_timeout(30_000);
+        assert_eq!(&b[..p.encode().len()], &p.encode()[..]);
+        assert_eq!(
+            &b[p.encode().len()..],
+            &[0x01, 0x04, 0x80, 0x00, 0x75, 0x30]
+        );
+        assert_eq!(TransportParams::decode(&b), Ok(p));
+    }
 
     #[test]
     fn round_trip() {

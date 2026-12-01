@@ -172,6 +172,7 @@ impl Connection {
         let Some(raw) = self.endpoint.peer_transport_params() else {
             return Ok(());
         };
+        self.check_peer_cids(&raw)?;
         self.flow.peer = match TransportParams::decode(&raw) {
             Ok(p) => {
                 self.flow.send_max = self.flow.send_max.max(p.initial_max_data);

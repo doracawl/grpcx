@@ -17,7 +17,7 @@
 //! [`read_stream_raw`]: grpcx_h3::Connection::read_stream_raw
 
 use grpcx_crypto::TlsConfig;
-use grpcx_h3::{Connection as H3Connection, Header, Settings};
+use grpcx_h3::{Connection as H3Connection, Header, Settings, WT_BIDI_SIGNAL};
 use grpcx_quic::QuicConnection;
 use rcgen::{CertificateParams, KeyPair, PKCS_ED25519};
 
@@ -185,10 +185,10 @@ fn reserved_uni_reaches_upper_layer_with_type_code() {
 fn unknown_bi_claim_skips_h3_request_path() {
     let (mut client, mut server) = established_pair();
 
-    // Client opens a raw bidi tagged [0x54][session_id=3][payload].
+    // Client opens a raw bidi tagged [0x41][session_id=3][payload].
     let sid = client.open_bi_raw();
     let mut wire = Vec::new();
-    enc_varint(WT_STREAM_TYPE, &mut wire);
+    enc_varint(WT_BIDI_SIGNAL, &mut wire);
     enc_varint(3, &mut wire);
     wire.extend_from_slice(b"ping");
     client.write_stream_raw(sid, &wire, false).unwrap();
@@ -207,7 +207,7 @@ fn unknown_bi_claim_skips_h3_request_path() {
 
     let mut buf = Vec::new();
     server.read_stream_raw(claim_sid, &mut buf);
-    let mut want = varint_bytes(WT_STREAM_TYPE);
+    let mut want = varint_bytes(WT_BIDI_SIGNAL);
     want.extend(varint_bytes(3));
     want.extend_from_slice(b"ping");
     assert_eq!(buf, want);
@@ -262,13 +262,11 @@ fn multiple_reserved_uni_arrive_in_order() {
 fn claimed_wt_bidi_coexists_with_h3_request() {
     let (mut client, mut server) = established_pair();
 
-    // Open WT bidi FIRST so it arrives at the server's accept_bi
-    // queue before the H/3 request — `accept_unknown_bi_stream`
-    // and `accept_request` share one FIFO queue; the caller is
-    // expected to invoke the WT-claim path first when a WT bidi
-    // is expected. Documented contract.
+    // Open the WT bidi FIRST so it sits ahead of the H/3 request
+    // in the server's accept queue: each path picks only the
+    // streams that belong to it, in either call order.
     let wt_sid = client.open_bi_raw();
-    let mut wt_wire = varint_bytes(WT_STREAM_TYPE);
+    let mut wt_wire = varint_bytes(WT_BIDI_SIGNAL);
     wt_wire.push(11);
     wt_wire.push(b'x');
     client.write_stream_raw(wt_sid, &wt_wire, true).unwrap();
@@ -289,15 +287,15 @@ fn claimed_wt_bidi_coexists_with_h3_request() {
         16,
     );
 
-    // Server claims the WT bidi first (it arrived first), then
-    // accept_request picks up the H/3 request.
-    let claimed = server
-        .accept_unknown_bi_stream()
-        .expect("server must surface the WT bidi");
+    // The request path skips the WT bidi ahead of it; the WT
+    // claim path skips the request.
     let req_server = server
         .accept_request()
         .unwrap()
         .expect("real H/3 request bidi must survive");
+    let claimed = server
+        .accept_unknown_bi_stream()
+        .expect("server must surface the WT bidi");
     assert_ne!(req_server.stream_id().0, claimed.0);
     assert!(server.accept_unknown_bi_stream().is_none());
     assert!(server.accept_request().unwrap().is_none());
@@ -305,7 +303,7 @@ fn claimed_wt_bidi_coexists_with_h3_request() {
     // The claimed bidi's bytes are recoverable verbatim.
     let mut got = Vec::new();
     server.read_stream_raw(claimed, &mut got);
-    let mut want = varint_bytes(WT_STREAM_TYPE);
+    let mut want = varint_bytes(WT_BIDI_SIGNAL);
     want.push(11);
     want.push(b'x');
     assert_eq!(got, want);

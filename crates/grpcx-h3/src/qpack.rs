@@ -14,8 +14,7 @@
 //!   instruction streams.
 //! - Post-Base patterns (§4.5.3 / §4.5.5).
 //! - Huffman emit (encoder always emits `H=0`); the decoder
-//!   rejects `H=1` with `QpackDecode` — Huffman decode lands in
-//!   v1.x perf pass alongside the encoder switch.
+//!   accepts Huffman-coded literals.
 
 use crate::{Error, Header};
 use alloc::vec::Vec;
@@ -235,8 +234,7 @@ pub(crate) fn write_prefixed_int(
 }
 
 // ============================================================
-// String codec — H=0 only on the encode side. H=1 on decode is
-// rejected (v0.3 deferral; v1.x adds Huffman).
+// String codec — encode emits H=0; decode takes H=0 and H=1.
 // ============================================================
 
 pub(crate) fn read_string(
@@ -246,11 +244,7 @@ pub(crate) fn read_string(
     first_byte_value: u8,
 ) -> Result<Vec<u8>, Error> {
     let is_huffman = (first_byte_value & huffman_bit_mask) != 0;
-    if is_huffman {
-        return Err(Error::QpackDecode);
-    }
-    // Strip the Huffman bit from the value so the integer
-    // decode sees only the length-prefix bits.
+    // the integer decode sees only the length-prefix bits
     let length_prefix_value = first_byte_value & !huffman_bit_mask;
     let length = read_prefixed_int(buf, prefix_bits, length_prefix_value)? as usize;
     if buf.len() < length {
@@ -258,6 +252,11 @@ pub(crate) fn read_string(
     }
     let (head, tail) = buf.split_at(length);
     *buf = tail;
+    if is_huffman {
+        let mut out = Vec::with_capacity(length + length / 2);
+        crate::huffman::decode(head, &mut out)?;
+        return Ok(out);
+    }
     Ok(head.to_vec())
 }
 
@@ -401,7 +400,7 @@ fn decode_one_field(cursor: &mut &[u8]) -> Result<Header, Error> {
     }
     if first & 0b0010_0000 != 0 {
         // Literal Field Line With Literal Name: `0 0 1 N H nnn`.
-        let name = read_string(cursor, 0b0000_1000, 3, first & 0b0000_0111)?;
+        let name = read_string(cursor, 0b0000_1000, 3, first & 0b0000_1111)?;
         if cursor.is_empty() {
             return Err(Error::QpackDecode);
         }
@@ -544,7 +543,7 @@ fn decode_one_field_with_table(
     }
     // Literal Field Line With Literal Name: `0 0 1 N H nnn`.
     if first & 0b0010_0000 != 0 {
-        let name = read_string(cursor, 0b0000_1000, 3, first & 0b0000_0111)?;
+        let name = read_string(cursor, 0b0000_1000, 3, first & 0b0000_1111)?;
         if cursor.is_empty() {
             return Err(Error::QpackDecode);
         }

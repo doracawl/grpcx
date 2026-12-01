@@ -38,14 +38,14 @@ fn decode_field_section_with_table_truncated_section_prefix_rejected() {
 }
 
 #[test]
-fn decode_field_section_with_table_literal_huffman_rejected() {
+fn decode_field_section_with_table_bad_huffman_padding_rejected() {
     let t = DynamicTable::new(0);
     let wire = [
         0x00u8,
         0x00,
-        0b0010_1001, // Literal w/ Literal Name, name-len=1, H=0
+        0b0010_0001, // Literal w/ Literal Name, name-len=1, H=0
         b'x',
-        0b1000_0001, // value: H=1
+        0b1000_0001, // value: H=1; 'A' = 01000|001 is `s` + non-EOS padding
         b'A',
     ];
     assert_eq!(

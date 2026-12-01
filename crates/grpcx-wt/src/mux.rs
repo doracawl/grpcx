@@ -14,7 +14,7 @@
 //! compat). Lost streams in this single direction are a v1.x
 //! observability knob; v0.6 keeps the routing simple.
 
-use crate::framing::WT_STREAM_TYPE;
+use crate::framing::{WT_BIDI_SIGNAL, WT_STREAM_TYPE};
 use crate::varint::read_varint;
 use crate::{Error, Session};
 use alloc::collections::BTreeMap;
@@ -40,7 +40,7 @@ pub struct SessionMux {
     /// arrived yet. Once decoded, the sid + remainder are handed
     /// off to the matching session.
     pending_uni: BTreeMap<u64, Vec<u8>>,
-    /// Streams (bi) whose `[0x54][session_id]` prefix is in
+    /// Streams (bi) whose `[0x41][session_id]` prefix is in
     /// flight.
     pending_bi: BTreeMap<u64, Vec<u8>>,
 }
@@ -133,7 +133,7 @@ impl SessionMux {
         }
 
         // 3. Classify pending bidi streams (the buffer carries
-        //    the full `[0x54][session_id]` prefix).
+        //    the full `[0x41][session_id]` prefix).
         let bi_sids: Vec<u64> = self.pending_bi.keys().copied().collect();
         for sid in bi_sids {
             let mut new_bytes = Vec::new();
@@ -144,7 +144,7 @@ impl SessionMux {
             let Ok(type_) = read_varint(&mut cursor) else {
                 continue;
             };
-            if type_ != WT_STREAM_TYPE {
+            if type_ != WT_BIDI_SIGNAL {
                 return Err(Error::BadStreamFrame);
             }
             let Ok(session_id) = read_varint(&mut cursor) else {

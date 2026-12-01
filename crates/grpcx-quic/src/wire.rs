@@ -6,7 +6,6 @@ use crate::ConnectionId;
 use crate::Error;
 use crate::connection::{PN_LEN, TAG_LEN};
 use crate::frame::{Frame, decode_frame};
-use crate::initial::{Side, build_initial_packet_with_initial_dcid};
 use crate::packet::{LongHeader, LongHeaderType, PacketHeader, decode_header, encode_header};
 use crate::varint::read_varint;
 use alloc::vec::Vec;
@@ -47,74 +46,13 @@ pub(crate) fn empty_cid() -> ConnectionId {
 }
 
 pub(crate) fn cid_from_bytes(bytes: &[u8]) -> Result<ConnectionId, Error> {
-    let len = bytes.len().min(8);
+    let len = bytes.len().min(20);
     let mut out = ConnectionId {
         bytes: [0u8; 20],
         len: len as u8,
     };
     out.bytes[..len].copy_from_slice(&bytes[..len]);
     Ok(out)
-}
-
-/// Deterministic 8-byte derivation from a seed string + 24-bit
-/// tag — used to bootstrap CIDs in the loopback test where we want
-/// repeatable bytes without a random source.
-pub(crate) fn hash_bytes(seed: &[u8], tag: u32) -> [u8; 8] {
-    // FNV-1a 64-bit — small, no deps, plenty for non-cryptographic
-    // ID generation.
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (tag as u64);
-    for &b in seed {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h.to_be_bytes()
-}
-
-// Pseudo stream IDs that we use internally to queue CRYPTO bytes
-// per level. Picked outside the RFC 9000 stream-id range
-// (u62) so they can't collide with real stream IDs.
-pub(crate) fn pseudo_stream_id_initial_crypto() -> u64 {
-    u64::MAX
-}
-pub(crate) fn pseudo_stream_id_handshake_crypto() -> u64 {
-    u64::MAX - 1
-}
-pub(crate) fn is_pseudo_stream(id: u64) -> bool {
-    id >= u64::MAX - 1
-}
-
-// ============================================================
-// Helper: build an Initial packet with a caller-chosen CRYPTO
-// offset. Wraps `initial::build_initial_packet` (which always
-// uses offset 0).
-// ============================================================
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_initial_with_offset(
-    dcid: &ConnectionId,
-    scid: &ConnectionId,
-    token: &[u8],
-    packet_number: u32,
-    crypto_bytes: &[u8],
-    crypto_offset: u64,
-    side: Side,
-    initial_dcid_for_keys: &[u8],
-    padded_to: usize,
-) -> Result<Vec<u8>, Error> {
-    if crypto_offset == 0 {
-        return build_initial_packet_with_initial_dcid(
-            dcid,
-            scid,
-            token,
-            packet_number,
-            crypto_bytes,
-            side,
-            padded_to,
-            initial_dcid_for_keys,
-        );
-    }
-    // Multi-Initial-packet flows aren't exercised by v0.6 loopback.
-    Err(Error::BadFrame)
 }
 
 // ============================================================
@@ -258,23 +196,37 @@ pub(crate) fn remove_hp_with_keys(
     Ok(pn_len)
 }
 
+/// Remove protection from one Handshake-level long packet
+/// in place. Bytes past its length field (a coalesced
+/// follower) are left untouched. Returns the header with the
+/// full packet number (expanded against `largest`, RFC 9000
+/// §A.3) and the decoded frames.
 pub(crate) fn parse_long_packet(
     packet: &mut [u8],
     keys: &QuicKeys,
+    largest: Option<u64>,
 ) -> Result<(LongHeader, Vec<Frame>), Error> {
-    let pn_offset = locate_long_pn_offset(packet)?;
+    let (pn_offset, payload_len) = locate_long_pn_offset(packet)?;
+    let end = pn_offset
+        .checked_add(payload_len)
+        .filter(|&e| e <= packet.len())
+        .ok_or(Error::BadPacket)?;
+    let packet = &mut packet[..end];
     let pn_len = remove_hp_with_keys(packet, pn_offset, keys)? as usize;
+    if payload_len < pn_len + TAG_LEN {
+        return Err(Error::BadPacket);
+    }
     let (header, header_len) = decode_header(packet, 0)?;
-    debug_assert_eq!(header_len, pn_offset + pn_len);
-    let long = match header {
+    let mut long = match header {
         PacketHeader::Long(h) => h,
         _ => return Err(Error::BadPacket),
     };
-    let payload_total = long.payload_len as usize - pn_len;
+    let pn = decode_packet_number(largest, long.packet_number as u64, pn_len);
+    long.packet_number = pn as u32;
     let aad = packet[..header_len].to_vec();
-    let payload_slice = &mut packet[header_len..header_len + payload_total];
+    let payload_slice = &mut packet[header_len..];
     let plaintext_len = keys
-        .remote_decrypt(long.packet_number as u64, &aad, payload_slice)
+        .remote_decrypt(pn, &aad, payload_slice)
         .map_err(|_| Error::BadCrypto)?;
     let mut cursor: &[u8] = &payload_slice[..plaintext_len];
     let mut frames = Vec::new();
@@ -282,6 +234,37 @@ pub(crate) fn parse_long_packet(
         frames.push(decode_frame(&mut cursor)?);
     }
     Ok((long, frames))
+}
+
+/// RFC 9000 §A.3: expand a `pn_len`-byte truncated packet
+/// number to the full value closest to `largest + 1`.
+pub(crate) fn decode_packet_number(largest: Option<u64>, truncated: u64, pn_len: usize) -> u64 {
+    let expected = largest.map_or(0, |l| l + 1);
+    let win: u64 = 1 << (pn_len * 8);
+    let hwin = win / 2;
+    let mask = win - 1;
+    let candidate = (expected & !mask) | truncated;
+    if candidate + hwin <= expected && candidate < (1u64 << 62) - win {
+        candidate + win
+    } else if candidate > expected + hwin && candidate >= win {
+        candidate - win
+    } else {
+        candidate
+    }
+}
+
+/// Wire length of the first packet in a datagram: a long
+/// header packet ends at its length field, a short header
+/// packet runs to the end of the datagram.
+pub(crate) fn first_packet_len(datagram: &[u8]) -> Result<usize, Error> {
+    if datagram[0] & 0x80 == 0 {
+        return Ok(datagram.len());
+    }
+    let (pn_offset, payload_len) = locate_long_pn_offset(datagram)?;
+    pn_offset
+        .checked_add(payload_len)
+        .filter(|&e| e <= datagram.len())
+        .ok_or(Error::BadPacket)
 }
 
 /// Remove header protection + decrypt a short-header
@@ -292,6 +275,7 @@ pub(crate) fn decrypt_short_packet(
     packet: &mut [u8],
     our_cid: &ConnectionId,
     keys: &QuicKeys,
+    largest: Option<u64>,
 ) -> Result<(usize, usize, u64), Error> {
     let dcid_len = our_cid.len as usize;
     let pn_offset = 1 + dcid_len;
@@ -299,17 +283,19 @@ pub(crate) fn decrypt_short_packet(
     let pn_bytes_slice = &packet[pn_offset..pn_offset + pn_len];
     let mut pn_pad = [0u8; 4];
     pn_pad[4 - pn_len..].copy_from_slice(pn_bytes_slice);
-    let pn = u32::from_be_bytes(pn_pad);
+    let pn = decode_packet_number(largest, u32::from_be_bytes(pn_pad) as u64, pn_len);
     let header_len = pn_offset + pn_len;
     let aad = packet[..header_len].to_vec();
     let payload_slice = &mut packet[header_len..];
     let plaintext_len = keys
-        .remote_decrypt(pn as u64, &aad, payload_slice)
+        .remote_decrypt(pn, &aad, payload_slice)
         .map_err(|_| Error::BadCrypto)?;
-    Ok((header_len, plaintext_len, pn as u64))
+    Ok((header_len, plaintext_len, pn))
 }
 
-pub(crate) fn locate_long_pn_offset(packet: &[u8]) -> Result<usize, Error> {
+/// Offset of the packet-number field of a long-header packet,
+/// and the value of its length field.
+pub(crate) fn locate_long_pn_offset(packet: &[u8]) -> Result<(usize, usize), Error> {
     if packet.is_empty() {
         return Err(Error::BadPacket);
     }
@@ -341,8 +327,9 @@ pub(crate) fn locate_long_pn_offset(packet: &[u8]) -> Result<usize, Error> {
         }
         cursor = &cursor[token_len..];
     }
-    let _payload_len = read_varint(&mut cursor)?;
-    Ok(packet.len() - cursor.len())
+    let payload_len = read_varint(&mut cursor)?;
+    let payload_len = usize::try_from(payload_len).map_err(|_| Error::BadPacket)?;
+    Ok((packet.len() - cursor.len(), payload_len))
 }
 
 /// Peek the unprotected long-header fields (version, DCIDs, etc.)
@@ -352,4 +339,46 @@ pub(crate) fn peek_long_header(packet: &[u8]) -> Result<(LongHeader, usize), Err
         PacketHeader::Long(l) => Ok((l, len)),
         _ => Err(Error::BadPacket),
     })
+}
+
+#[cfg(test)]
+mod pn_tests {
+    use super::*;
+
+    #[test]
+    fn packet_number_expansion() {
+        // RFC 9000 §A.3 example
+        assert_eq!(
+            decode_packet_number(Some(0xa82f_30ea), 0x9b32, 2),
+            0xa82f_9b32
+        );
+        // first packets of a level
+        assert_eq!(decode_packet_number(None, 0, 1), 0);
+        assert_eq!(decode_packet_number(None, 1, 1), 1);
+        // one-byte numbers past 255 wrap forward, and a late
+        // packet just below the window maps back
+        assert_eq!(decode_packet_number(Some(255), 0x00, 1), 256);
+        assert_eq!(decode_packet_number(Some(300), 0xff, 1), 255);
+        assert_eq!(decode_packet_number(Some(1000), 0xe9, 1), 1001);
+        // four-byte numbers are taken as sent
+        assert_eq!(decode_packet_number(Some(7), 0x1234_5678, 4), 0x1234_5678);
+        // never past 2^62 - 1
+        let top = (1u64 << 62) - 1;
+        assert!(decode_packet_number(Some(top - 1), 0xff, 1) <= top);
+    }
+
+    #[test]
+    fn hostile_length_fields_do_not_panic() {
+        assert!(first_packet_len(&[0x40, 1, 2, 3]).is_ok());
+        // long header whose length field overruns the datagram
+        let mut p = vec![0xc0, 0, 0, 0, 1, 0, 0, 0, 0x44, 0xd0];
+        p.extend_from_slice(&[0; 20]);
+        assert_eq!(first_packet_len(&p), Err(Error::BadPacket));
+        // length field past usize on any platform
+        let p = [
+            0xe0, 0, 0, 0, 1, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        ];
+        assert!(first_packet_len(&p).is_err());
+        assert!(locate_long_pn_offset(&[0xc0, 0, 0, 0, 1, 30, 1]).is_err());
+    }
 }

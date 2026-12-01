@@ -124,9 +124,6 @@ pub fn build_initial_packet_with_initial_dcid(
     padded_to: usize,
     initial_dcid_for_keys: &[u8],
 ) -> Result<Vec<u8>, Error> {
-    let keys = derive_initial_keys(initial_dcid_for_keys, side)?;
-    let (key, iv, hp_key) = (keys.key, keys.iv, keys.hp);
-
     // Build the plaintext payload: a CRYPTO frame at offset 0
     // carrying `crypto_bytes`.
     let mut plaintext: Vec<u8> = Vec::new();
@@ -137,6 +134,33 @@ pub fn build_initial_packet_with_initial_dcid(
         },
         &mut plaintext,
     )?;
+    seal_initial(
+        dcid,
+        scid,
+        token,
+        packet_number,
+        plaintext,
+        side,
+        padded_to,
+        initial_dcid_for_keys,
+    )
+}
+
+/// Seal already-encoded frames as one Initial packet, padded
+/// with PADDING frames to `padded_to` wire bytes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn seal_initial(
+    dcid: &ConnectionId,
+    scid: &ConnectionId,
+    token: &[u8],
+    packet_number: u32,
+    mut plaintext: Vec<u8>,
+    side: Side,
+    padded_to: usize,
+    initial_dcid_for_keys: &[u8],
+) -> Result<Vec<u8>, Error> {
+    let keys = derive_initial_keys(initial_dcid_for_keys, side)?;
+    let (key, iv, hp_key) = (keys.key, keys.iv, keys.hp);
 
     // Reserve room for padding.
     let plain_baseline = plaintext.len();
@@ -232,71 +256,63 @@ pub fn build_initial_packet_with_initial_dcid(
 /// to derive (the packet's sender).
 ///
 /// Returns the decoded `LongHeader` (with HP-unmasked first byte
-/// and recovered PN) + the decoded frame list.
+/// and the packet number expanded as if it were the first one
+/// received) + the decoded frame list. Bytes past the packet's
+/// length field (a coalesced follower) are ignored.
 pub fn parse_initial_packet(
     packet: &mut [u8],
     dcid_for_keys: &[u8],
     side: Side,
 ) -> Result<(LongHeader, Vec<Frame>), Error> {
-    let keys = derive_initial_keys(dcid_for_keys, side)?;
-    let (key, iv, hp_key) = (keys.key, keys.iv, keys.hp);
-
-    // The HP-protected fields are the first byte's low 4 bits and
-    // the PN. Everything before the PN (version, dcid, scid, token,
-    // length varint) is plain and can be decoded directly to find
-    // pn_offset.
-    //
-    // We parse the header tentatively to locate pn_offset, then
-    // HP-unmask, then re-read the now-recovered PN from the
-    // unmasked bytes.
-    let pn_offset = locate_pn_offset(packet)?;
-
-    // HP-unmask: this flips the first byte's low 4 bits and the
-    // PN bytes back to their plaintext values.
-    let recovered_pn_len =
-        remove_header_protection(AEAD, &hp_key, packet, pn_offset, true)? as usize;
-    if recovered_pn_len != PN_LEN as usize {
-        return Err(Error::BadPacket);
-    }
-
-    // Re-decode the header now that the first byte + PN are clean.
-    let (header, header_len) = decode_header(packet, 0)?;
-    debug_assert_eq!(header_len, pn_offset + PN_LEN as usize);
-    let long = match header {
-        PacketHeader::Long(h) => h,
-        PacketHeader::Short(_) => return Err(Error::BadPacket),
-    };
-    if long.type_ != LongHeaderType::Initial {
-        return Err(Error::BadPacket);
-    }
-
-    // AEAD-open the payload in place.
-    let aad = packet[..header_len].to_vec();
-    let payload_total = long.payload_len as usize - PN_LEN as usize;
-    let payload_slice = &mut packet[header_len..header_len + payload_total];
-    let plaintext_len = unprotect_payload(
-        AEAD,
-        &key,
-        &iv,
-        long.packet_number as u64,
-        &aad,
-        payload_slice,
-    )?;
-
-    // Decode the frames from the plaintext.
+    let (long, start, len) = open_initial(packet, dcid_for_keys, side, None)?;
     let mut frames: Vec<Frame> = Vec::new();
-    let mut cursor: &[u8] = &payload_slice[..plaintext_len];
+    let mut cursor: &[u8] = &packet[start..start + len];
     while !cursor.is_empty() {
         frames.push(decode_frame(&mut cursor)?);
     }
-
     Ok((long, frames))
+}
+
+/// Remove protection from one Initial packet in place.
+/// `largest` is the largest packet number received so far at
+/// this level (RFC 9000 §A.3 expansion of the truncated
+/// number). Returns the header with the full packet number,
+/// and where the plaintext frames sit in `packet`.
+pub(crate) fn open_initial(
+    packet: &mut [u8],
+    dcid_for_keys: &[u8],
+    side: Side,
+    largest: Option<u64>,
+) -> Result<(LongHeader, usize, usize), Error> {
+    let keys = derive_initial_keys(dcid_for_keys, side)?;
+    let (key, iv, hp_key) = (keys.key, keys.iv, keys.hp);
+    let (pn_offset, payload_len) = locate_pn_offset(packet)?;
+    let end = pn_offset
+        .checked_add(payload_len)
+        .filter(|&e| e <= packet.len())
+        .ok_or(Error::BadPacket)?;
+    let packet = &mut packet[..end];
+    let pn_len = remove_header_protection(AEAD, &hp_key, packet, pn_offset, true)? as usize;
+    if payload_len < pn_len + TAG_LEN {
+        return Err(Error::BadPacket);
+    }
+    let (header, header_len) = decode_header(packet, 0)?;
+    let mut long = match header {
+        PacketHeader::Long(h) if h.type_ == LongHeaderType::Initial => h,
+        _ => return Err(Error::BadPacket),
+    };
+    let pn = crate::wire::decode_packet_number(largest, long.packet_number as u64, pn_len);
+    long.packet_number = pn as u32;
+    let aad = packet[..header_len].to_vec();
+    let payload_slice = &mut packet[header_len..];
+    let plaintext_len = unprotect_payload(AEAD, &key, &iv, pn, &aad, payload_slice)?;
+    Ok((long, header_len, plaintext_len))
 }
 
 /// Walk the unprotected header fields just far enough to compute
 /// where the packet-number bytes start. Used by
 /// [`parse_initial_packet`] before HP-unmasking the PN.
-fn locate_pn_offset(packet: &[u8]) -> Result<usize, Error> {
+fn locate_pn_offset(packet: &[u8]) -> Result<(usize, usize), Error> {
     use crate::varint::read_varint;
     if packet.is_empty() {
         return Err(Error::BadPacket);
@@ -324,6 +340,7 @@ fn locate_pn_offset(packet: &[u8]) -> Result<usize, Error> {
         return Err(Error::BadPacket);
     }
     cursor = &cursor[token_len..];
-    let _payload_len = read_varint(&mut cursor)?;
-    Ok(packet.len() - cursor.len())
+    let payload_len = read_varint(&mut cursor)?;
+    let payload_len = usize::try_from(payload_len).map_err(|_| Error::BadPacket)?;
+    Ok((packet.len() - cursor.len(), payload_len))
 }

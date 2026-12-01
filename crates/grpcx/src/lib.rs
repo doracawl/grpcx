@@ -54,10 +54,13 @@ use alloc::vec::Vec;
 
 #[doc(hidden)]
 pub mod __fuzz_helpers;
+mod alpn;
 mod framing;
 mod headers;
 #[cfg(any(feature = "transport-ws-mux", feature = "transport-tcp-mux"))]
 mod mux;
+#[cfg(feature = "transport-h3")]
+mod quic_router;
 mod sizes;
 #[cfg(feature = "transport-tcp-mux")]
 mod tcpmux;
@@ -80,10 +83,15 @@ pub mod transport_shmem;
 mod transport_tcp_mux_v2;
 #[cfg(feature = "transport-uds")]
 mod transport_uds;
+#[cfg(feature = "transport-wt")]
+mod transport_wt;
 pub mod wire_v2;
 #[cfg(feature = "transport-ws-mux")]
 mod wsmux;
+#[cfg(feature = "transport-wt")]
+mod wt_rpc;
 
+pub use alpn::{build_alt_svc_header, parse_alt_svc_header, select_alpn_transport};
 pub use framing::{
     FRAME_HEADER_LEN, MessageFrame, decode_all_frames, decode_frame, encode_frame, try_decode_frame,
 };
@@ -123,8 +131,12 @@ pub use transport_shmem::ShmemConnection;
 pub use transport_tcp_mux_v2::{TcpMuxV2Connection, TcpMuxV2ServerConn};
 #[cfg(feature = "transport-uds")]
 pub use transport_uds::{UdsConnection, UdsServerConn};
+#[cfg(feature = "transport-wt")]
+pub use transport_wt::{WtHandler, WtSessionIo, serve_wt_until};
 #[cfg(feature = "transport-ws-mux")]
 pub use wsmux::{WsMuxServerConn, WsUnaryCall};
+#[cfg(feature = "transport-wt")]
+pub use wt_rpc::WT_RPC_PATH;
 
 // ============================================================
 // Service abstraction.
@@ -794,62 +806,6 @@ impl Server {
             .iter()
             .map(Box::as_ref)
             .find(|s| s.name() == name)
-    }
-}
-
-// ============================================================
-// ALPN negotiation + Alt-Svc (pure functions — SPEC.md
-// § ALPN negotiation strategy).
-// ============================================================
-
-/// Pick the transport for a connection given both sides'
-/// ALPN offers: `grpcx/h3` preferred, `grpcx/ws-mux`
-/// fallback, `None` when no token matches (HTTP/2 is NOT
-/// a fallback target per the charter).
-pub fn select_alpn_transport(client: &[&str], server: &[&str]) -> Option<TransportKind> {
-    let both = |tok: &str| client.contains(&tok) && server.contains(&tok);
-    if both(ALPN_H3) {
-        Some(TransportKind::H3)
-    } else if both(ALPN_WS_MUX) {
-        Some(TransportKind::WsMux)
-    } else {
-        None
-    }
-}
-
-/// Render the `Alt-Svc` header advertising the
-/// WebTransport/H3 endpoint to browsers (SPEC.md):
-/// `h3-grpcx=":4433"; ma=86400`.
-pub fn build_alt_svc_header(port: u16, max_age_secs: u32) -> String {
-    let mut s = String::from("h3-grpcx=\":");
-    push_u32(&mut s, u32::from(port));
-    s.push_str("\"; ma=");
-    push_u32(&mut s, max_age_secs);
-    s
-}
-
-/// Parse the port out of an `Alt-Svc` header produced by
-/// [`build_alt_svc_header`] (or any `h3-grpcx=":PORT"`
-/// form). `None` when the token is absent or malformed.
-pub fn parse_alt_svc_header(value: &str) -> Option<u16> {
-    let rest = value.split("h3-grpcx=\":").nth(1)?;
-    let port_str = rest.split('"').next()?;
-    port_str.parse().ok()
-}
-
-fn push_u32(s: &mut String, mut n: u32) {
-    let mut buf = [0u8; 10];
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    for &b in &buf[i..] {
-        s.push(b as char);
     }
 }
 

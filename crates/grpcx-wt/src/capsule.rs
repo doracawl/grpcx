@@ -1,9 +1,8 @@
 //! RFC 9297 capsule framing — the wire shape that rides on top
 //! of the bootstrap H/3 request stream once a WebTransport
-//! session is established. Currently used only for
-//! `CLOSE_WEBTRANSPORT_SESSION` (RFC 9220 §4.4); v1.x adds
-//! `DRAIN_WEBTRANSPORT_SESSION` (§4.5) once we model drain
-//! semantics.
+//! session is established: `CLOSE_WEBTRANSPORT_SESSION` and
+//! `DRAIN_WEBTRANSPORT_SESSION` (draft-ietf-webtrans-http3
+//! §5.4, §5.5); other types are skipped.
 //!
 //! Wire shape (RFC 9297 §3.2):
 //! `[capsule_type varint][capsule_length varint][payload]`
@@ -18,8 +17,15 @@ use alloc::vec::Vec;
 /// RFC 9220 §4.4 capsule type.
 pub const CAPSULE_TYPE_CLOSE_WEBTRANSPORT_SESSION: u64 = 0x2843;
 
+/// `DRAIN_WEBTRANSPORT_SESSION`: the sender will close the
+/// session soon; its payload is empty.
+pub const CAPSULE_TYPE_DRAIN_WEBTRANSPORT_SESSION: u64 = 0x78ae;
+
 /// RFC 9220 §5.3 — reason bounded so it can't bloat the stream.
 const MAX_CLOSE_REASON_LEN: usize = 1024;
+/// Largest capsule a receiver buffers whole; a declared length
+/// past it is an error instead of an unbounded wait.
+pub const MAX_CAPSULE_LEN: u64 = 16 * 1024;
 
 /// One parsed capsule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +37,8 @@ pub enum Capsule {
         /// Optional human-readable reason.
         reason: Vec<u8>,
     },
+    /// The peer will close the session soon.
+    Drain,
     /// RFC 9297 §3.3 — forward-compat: unknown capsule types
     /// MUST be skipped (length carries the skip span).
     Unknown {
@@ -57,6 +65,12 @@ pub fn encode_close_capsule(code: u32, reason: &[u8], out: &mut Vec<u8>) -> Resu
     Ok(())
 }
 
+/// Emit a `DRAIN_WEBTRANSPORT_SESSION` capsule into `out`.
+pub fn encode_drain_capsule(out: &mut Vec<u8>) -> Result<(), Error> {
+    put_varint(CAPSULE_TYPE_DRAIN_WEBTRANSPORT_SESSION, out)?;
+    put_varint(0, out)
+}
+
 /// Try to peel one capsule off the front of `buf`.
 ///
 /// - `Ok(None)` — truncated (varint or payload incomplete);
@@ -65,8 +79,9 @@ pub fn encode_close_capsule(code: u32, reason: &[u8], out: &mut Vec<u8>) -> Resu
 ///   past it.
 /// - `Err(Error::BadStreamFrame)` — payload length doesn't
 ///   match the wire format (e.g. `CLOSE` with a payload < 4
-///   bytes for the u32 code, or a `reason` over the
-///   1024-byte cap).
+///   bytes for the u32 code, a `reason` over the 1024-byte
+///   cap, a `DRAIN` with a payload, or any declared length
+///   over [`MAX_CAPSULE_LEN`]).
 pub fn decode_capsule(buf: &mut &[u8]) -> Result<Option<Capsule>, Error> {
     let mut cursor: &[u8] = buf;
     // Peek the type varint.
@@ -76,6 +91,9 @@ pub fn decode_capsule(buf: &mut &[u8]) -> Result<Option<Capsule>, Error> {
     let Ok(length) = read_varint(&mut cursor) else {
         return Ok(None);
     };
+    if length > MAX_CAPSULE_LEN {
+        return Err(Error::BadStreamFrame);
+    }
     if cursor.len() < length as usize {
         // payload not fully arrived
         return Ok(None);
@@ -95,6 +113,8 @@ pub fn decode_capsule(buf: &mut &[u8]) -> Result<Option<Capsule>, Error> {
             let reason = payload[4..].to_vec();
             Capsule::Close { code, reason }
         }
+        CAPSULE_TYPE_DRAIN_WEBTRANSPORT_SESSION if payload.is_empty() => Capsule::Drain,
+        CAPSULE_TYPE_DRAIN_WEBTRANSPORT_SESSION => return Err(Error::BadStreamFrame),
         _ => Capsule::Unknown {
             type_,
             payload: payload.to_vec(),
@@ -240,5 +260,31 @@ mod tests {
             }
         );
         assert!(cursor.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod drain_tests {
+    use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn drain_round_trip_and_hostile_lengths() {
+        let mut out = Vec::new();
+        encode_drain_capsule(&mut out).unwrap();
+        assert_eq!(out, vec![0x80, 0x00, 0x78, 0xae, 0x00]);
+        let mut cur: &[u8] = &out;
+        assert_eq!(decode_capsule(&mut cur), Ok(Some(Capsule::Drain)));
+        assert!(cur.is_empty());
+        // a drain that carries bytes is malformed
+        let bad = [0x80, 0x00, 0x78, 0xae, 0x01, 0x00];
+        assert_eq!(decode_capsule(&mut &bad[..]), Err(Error::BadStreamFrame));
+        // an unknown capsule declaring 1 GiB is refused before buffering
+        let huge = [0x21, 0xc0, 0, 0, 0, 0x40, 0, 0, 0];
+        assert_eq!(decode_capsule(&mut &huge[..]), Err(Error::BadStreamFrame));
+        // the cap itself is still a wait for more bytes
+        let mut at_cap = vec![0x21];
+        at_cap.extend_from_slice(&[0x80, 0x00, 0x40, 0x00]);
+        assert_eq!(decode_capsule(&mut &at_cap[..]), Ok(None));
     }
 }

@@ -29,24 +29,18 @@ use crate::qpack_dynamic::{
     DecoderInstruction, DynamicTable, EncoderInstruction, decode_encoder_instruction,
     encode_decoder_instruction,
 };
+mod quic_knobs;
+
+use crate::settings::{parse_settings, serialize_settings};
+use crate::stream::WT_BIDI_SIGNAL;
 use crate::varint::{read_varint, varint_len, write_varint};
 use crate::{
-    Error, Frame, Header, SettingPair, Settings, StreamType, decode_frame, encode_field_section,
-    encode_frame, read_stream_type, static_entry, write_stream_type,
+    Error, Frame, Header, Settings, StreamType, decode_frame, encode_field_section, encode_frame,
+    read_stream_type, static_entry, write_stream_type,
 };
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use grpcx_quic::{QuicConnection, StreamId};
-
-// ============================================================
-// SETTINGS identifier registry (RFC 9114 §7.2.4 + RFC 9204 §5 +
-// RFC 9220).
-// ============================================================
-
-const SETTINGS_QPACK_MAX_TABLE_CAPACITY: u64 = 0x01;
-const SETTINGS_MAX_FIELD_SECTION_SIZE: u64 = 0x06;
-const SETTINGS_QPACK_BLOCKED_STREAMS: u64 = 0x07;
-const SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
 
 // ============================================================
 // Connection.
@@ -96,16 +90,9 @@ pub struct Connection {
     // uni streams — `read_stream_raw` returns these before
     // falling through to fresh L4 bytes.
     claimed_uni_buf: BTreeMap<u64, Vec<u8>>,
-    // Bidi sids claimed via `accept_unknown_bi_stream`. Skipped
-    // by `accept_request` and `drain_request_streams` so the
-    // upper layer owns I/O on them via `read_stream_raw` /
-    // `write_stream_raw`.
-    wt_owned_sids: BTreeSet<u64>,
-    // Bytes `drain_request_streams` already buffered for a bidi
-    // BEFORE the upper layer claimed it (transferred out of the
-    // discarded `RequestState`). `read_stream_raw` drains this
-    // before falling through to L4.
-    claimed_bi_buf: BTreeMap<u64, Vec<u8>>,
+    // Ended (reset or stopped) streams that are not requests,
+    // collected only after `track_raw_resets`.
+    raw_resets: Option<Vec<u64>>,
 
     // Inbound control-stream byte buffer (post-type-byte; the
     // frame decoder walks it).
@@ -205,8 +192,7 @@ impl Connection {
             drained_uni_sids: Vec::new(),
             unknown_uni_pending: Vec::new(),
             claimed_uni_buf: BTreeMap::new(),
-            wt_owned_sids: BTreeSet::new(),
-            claimed_bi_buf: BTreeMap::new(),
+            raw_resets: None,
             control_in_buf: Vec::new(),
             peer_dynamic_table: DynamicTable::new(0),
             encoder_in_buf: Vec::new(),
@@ -282,8 +268,11 @@ impl Connection {
         //     request state; a cancelled-but-not-yet-
         //     accepted request never reaches dispatch.
         for sid in self.quic.take_reset_streams() {
-            self.requests.remove(&sid);
+            let request = self.requests.remove(&sid).is_some();
             self.incoming_requests.retain(|&s| s != sid);
+            if let (false, Some(v)) = (request, self.raw_resets.as_mut()) {
+                v.push(sid);
+            }
         }
         while let Some(sid) = self.quic.accept_bi() {
             // RFC 9114 §6.1: bidi streams are unconditionally
@@ -577,13 +566,6 @@ impl Connection {
     fn drain_request_streams(&mut self) -> Result<(), Error> {
         let sids: Vec<u64> = self.requests.keys().copied().collect();
         for sid in sids {
-            // Bidi claimed by an upper layer via
-            // `accept_unknown_bi_stream` — L5 leaves I/O on it
-            // alone so the upper layer's raw read path sees the
-            // bytes unmolested.
-            if self.wt_owned_sids.contains(&sid) {
-                continue;
-            }
             self.drain_one_request(sid)?;
         }
         Ok(())
@@ -693,9 +675,14 @@ impl Connection {
                             st.received_trailers = Some(hdrs);
                         }
                         // Queue Section-Ack on the local decoder
-                        // stream — the next pump cycle flushes
-                        // it.
-                        self.pending_section_acks.push(sid);
+                        // stream (flushed next pump) — only for a
+                        // section that referenced the dynamic
+                        // table: RFC 9204 §4.4.1 forbids it when
+                        // the Required Insert Count (first byte,
+                        // encoded 0 = no reference) is zero.
+                        if encoded_field_section.first() != Some(&0) {
+                            self.pending_section_acks.push(sid);
+                        }
                     }
                 }
                 Frame::Data { payload } => {
@@ -760,12 +747,14 @@ impl Connection {
         if !matches!(self.side, Side::Server) {
             return Err(Error::Internal);
         }
-        while let Some(&sid) = self.incoming_requests.first() {
-            if self.wt_owned_sids.contains(&sid) {
-                self.incoming_requests.remove(0);
-                continue;
-            }
-            self.incoming_requests.remove(0);
+        // A bidi whose first bytes have not arrived, or that opens
+        // with the WebTransport signal, is not a request (yet).
+        let pos = self
+            .incoming_requests
+            .iter()
+            .position(|&sid| matches!(self.bidi_lead(sid), Some(t) if t != WT_BIDI_SIGNAL));
+        if let Some(i) = pos {
+            let sid = self.incoming_requests.remove(i);
             if !self.requests.contains_key(&sid) {
                 let st = self.fresh_request_state();
                 self.requests.insert(sid, st);
@@ -776,6 +765,20 @@ impl Connection {
             return Ok(Some(RequestStream { sid: StreamId(sid) }));
         }
         Ok(None)
+    }
+
+    /// The first varint on a peer bidi not yet accepted, once
+    /// it has fully arrived; a stream that ended empty reads as
+    /// a request (L5 then reports it incomplete).
+    fn bidi_lead(&self, sid: u64) -> Option<u64> {
+        let mut buf = Vec::new();
+        let (_, fin) = self.quic.peek_stream(StreamId(sid), &mut buf);
+        let mut cursor: &[u8] = &buf;
+        match crate::varint::read_varint(&mut cursor) {
+            Ok(v) => Some(v),
+            Err(_) if fin => Some(crate::frame::TYPE_HEADERS),
+            Err(_) => None,
+        }
     }
 
     /// Non-mutating probe: how many peer-opened request streams
@@ -830,23 +833,6 @@ impl Connection {
         )?;
         self.quic.write_stream(StreamId(sid), &frame_buf, false)?;
         Ok(())
-    }
-
-    /// Set the underlying QUIC 1-RTT plaintext budget per
-    /// datagram — the caller asserts the resulting datagram
-    /// size fits the path MTU (loopback links can go far
-    /// beyond the 1350 default).
-    pub fn set_datagram_budget(&mut self, plaintext_budget: usize) {
-        self.quic.set_datagram_budget(plaintext_budget);
-    }
-
-    /// Link-liveness passthrough to L4 (1.7.0): quiet-link
-    /// keepalive probe interval + no-inbound death bound,
-    /// in µs. See [`grpcx_quic::QuicConnection::set_keepalive_us`]
-    /// / [`grpcx_quic::QuicConnection::set_idle_timeout_us`].
-    pub fn set_link_liveness_us(&mut self, keepalive_us: u64, idle_timeout_us: u64) {
-        self.quic.set_keepalive_us(keepalive_us);
-        self.quic.set_idle_timeout_us(idle_timeout_us);
     }
 
     /// Write a DATA frame on `stream`. Returns the bytes accepted
@@ -1072,32 +1058,34 @@ impl Connection {
         }
     }
 
-    /// Pop the next peer-initiated bidi stream and claim it out
-    /// of L5's H/3 request path. After this call,
-    /// [`accept_request`] will not return this sid, and L5 never
-    /// decodes H/3 frames on it — the upper layer owns I/O via
-    /// [`read_stream_raw`] / [`write_stream_raw`].
+    /// Pop the next peer-initiated bidi stream that opens with
+    /// the WebTransport stream signal ([`WT_BIDI_SIGNAL`]) and
+    /// claim it out of L5's H/3 request path: [`accept_request`]
+    /// never returns it and L5 never decodes H/3 frames on it.
+    /// The upper layer owns I/O via [`read_stream_raw`] /
+    /// [`write_stream_raw`]; the bytes read back start with the
+    /// signal itself.
     ///
-    /// Returns `None` when no peer bidi is pending. FIFO with
-    /// [`accept_request`]: both methods pop from the same queue;
-    /// the caller chooses which path each bidi takes. WT-aware
-    /// callers must invoke this before [`accept_request`] when
-    /// expecting WebTransport bidis (typically the WT layer
-    /// peeks the L4 stream buffer first to decide).
-    ///
-    /// 1.1.0 addition. WebTransport (RFC 9220) uses this to claim
-    /// bidis tagged `[0x54][session_id]`.
+    /// Returns `None` when no such bidi has arrived; bidis that
+    /// open with an HTTP/3 frame stay with [`accept_request`].
     ///
     /// [`accept_request`]: Connection::accept_request
     /// [`read_stream_raw`]: Connection::read_stream_raw
     /// [`write_stream_raw`]: Connection::write_stream_raw
     pub fn accept_unknown_bi_stream(&mut self) -> Option<StreamId> {
-        if self.incoming_requests.is_empty() {
-            return None;
-        }
-        let sid = self.incoming_requests.remove(0);
-        self.wt_owned_sids.insert(sid);
-        Some(StreamId(sid))
+        let i = self
+            .incoming_requests
+            .iter()
+            .position(|&sid| self.bidi_lead(sid) == Some(WT_BIDI_SIGNAL))?;
+        Some(StreamId(self.incoming_requests.remove(i)))
+    }
+
+    /// Release a raw stream the caller is done with in both
+    /// directions (see [`grpcx_quic::QuicConnection::close_stream`]);
+    /// a peer stream's count is re-granted once it is reclaimed.
+    pub fn close_stream_raw(&mut self, sid: StreamId) {
+        self.claimed_uni_buf.remove(&sid.0);
+        self.quic.close_stream(sid);
     }
 
     /// Open a new locally-initiated **raw** uni stream — passes
@@ -1111,30 +1099,20 @@ impl Connection {
 
     /// Open a new locally-initiated **raw** bidi stream — passes
     /// straight through to L4 [`grpcx_quic::QuicConnection::open_bi`].
-    /// L5 records the sid in its `wt_owned_sids` set so the local
-    /// bidi never gets treated as an H/3 request bidi (it's
-    /// locally opened so `accept_bi` won't see it, but the marker
-    /// keeps drain_request_streams skipping it should L5 ever
-    /// learn about local bidis).
+    /// L5 never frames or decodes it (it is not a request).
     ///
     /// 1.1.0 addition for WebTransport's bidi stream path.
     pub fn open_bi_raw(&mut self) -> StreamId {
-        let sid = self.quic.open_bi();
-        self.wt_owned_sids.insert(sid.0);
-        sid
+        self.quic.open_bi()
     }
 
     /// Drain buffered bytes for `sid` into `out`. Returns
     /// `(total_bytes_read, fin)`. Drains 1.1.0's claim-time buffer
-    /// (post-prefix bytes captured for reserved-typed uni / bytes
-    /// drain_request_streams stashed for a bidi pre-claim) before
+    /// (post-prefix bytes captured for reserved-typed uni) before
     /// falling through to fresh L4 bytes.
     pub fn read_stream_raw(&mut self, sid: StreamId, out: &mut Vec<u8>) -> (usize, bool) {
         let start = out.len();
         if let Some(buf) = self.claimed_uni_buf.remove(&sid.0) {
-            out.extend_from_slice(&buf);
-        }
-        if let Some(buf) = self.claimed_bi_buf.remove(&sid.0) {
             out.extend_from_slice(&buf);
         }
         let (_, fin) = self.quic.read_stream(sid, out);
@@ -1221,53 +1199,4 @@ impl RequestStream {
     pub fn stream_id(&self) -> StreamId {
         self.sid
     }
-}
-
-// ============================================================
-// SETTINGS (de)serialise.
-// ============================================================
-
-fn serialize_settings(s: &Settings) -> Vec<SettingPair> {
-    let mut pairs = Vec::new();
-    if let Some(v) = s.max_field_section_size {
-        pairs.push(SettingPair {
-            id: SETTINGS_MAX_FIELD_SECTION_SIZE,
-            value: v,
-        });
-    }
-    if let Some(v) = s.qpack_max_table_capacity {
-        pairs.push(SettingPair {
-            id: SETTINGS_QPACK_MAX_TABLE_CAPACITY,
-            value: v,
-        });
-    }
-    if let Some(v) = s.qpack_blocked_streams {
-        pairs.push(SettingPair {
-            id: SETTINGS_QPACK_BLOCKED_STREAMS,
-            value: v,
-        });
-    }
-    if s.enable_connect_protocol {
-        pairs.push(SettingPair {
-            id: SETTINGS_ENABLE_CONNECT_PROTOCOL,
-            value: 1,
-        });
-    }
-    pairs
-}
-
-fn parse_settings(pairs: &[SettingPair]) -> Settings {
-    let mut s = Settings::default();
-    for SettingPair { id, value } in pairs {
-        match *id {
-            SETTINGS_MAX_FIELD_SECTION_SIZE => s.max_field_section_size = Some(*value),
-            SETTINGS_QPACK_MAX_TABLE_CAPACITY => s.qpack_max_table_capacity = Some(*value),
-            SETTINGS_QPACK_BLOCKED_STREAMS => s.qpack_blocked_streams = Some(*value),
-            SETTINGS_ENABLE_CONNECT_PROTOCOL => s.enable_connect_protocol = *value != 0,
-            // RFC 9114 §7.2.4: unknown setting IDs MUST be
-            // ignored.
-            _ => {}
-        }
-    }
-    s
 }

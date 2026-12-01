@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 // ============================================================
 
 pub(crate) const TYPE_DATA: u64 = 0x00;
-const TYPE_HEADERS: u64 = 0x01;
+pub(crate) const TYPE_HEADERS: u64 = 0x01;
 const TYPE_CANCEL_PUSH: u64 = 0x03;
 const TYPE_SETTINGS: u64 = 0x04;
 const TYPE_PUSH_PROMISE: u64 = 0x05;

@@ -19,6 +19,46 @@ transports carrying wire format v2, plus a `RpcChannel` trait that
 lets generated client stubs ride either the existing v1 mux-frame
 pipelines or the v2 wire pipelines transparently.
 
+### Added (WebTransport)
+- `transport-wt` feature (default): `serve_wt_until(addr, tls, path,
+  stop, new_handler)` runs a `WtHandler` per WebTransport session
+  (`WtSessionIo`: accept/open bidi streams, read, write, close,
+  resets); `Server::listen_wt[_until]` serves registered services at
+  `WT_RPC_PATH` (`/grpcx`), one call per client bidi stream carrying
+  `grpcx/tcp-mux` records. Checked with headless Chrome 159.
+- Example `wt_browser_server`: a short-lived self-signed ECDSA
+  certificate for `serverCertificateHashes`, an echo session at
+  `/echo` with server-opened streams, and periodic memory readings.
+- `web_test_server` also serves WebTransport (`listen_wt`) when given an
+  address and a file for the certificate hash;
+  `ts/packages/grpcx-web/test/run-browser-suite.sh` runs the browser
+  suite against it and `crates/grpcx/tests/browser/wt-soak.sh` runs the
+  WebTransport soak, both in the Playwright 1.65.1 image. Both servers
+  write the hash to a file by rename, so a harness never reads a stale
+  one.
+
+### Changed (WebTransport)
+- The QUIC router removes a connection's ids as soon as its task ends
+  (they used to stay until another datagram for them arrived), parks
+  up to 100 ms on a quiet socket instead of 500 µs, and connection
+  tasks park until their next QUIC deadline (at most 100 ms) instead
+  of every 5 ms. Connections do not migrate: replies go to the address
+  of the first datagram.
+- `listen_wt` connections announce and enforce a 30 s
+  `max_idle_timeout`, with a keepalive after 10 s of quiet, and a call
+  reset before the server accepted its stream leaves no state.
+- `listen_h3` routes datagrams to connections by connection id instead
+  of by peer address, and starts a connection only on a client Initial
+  of at least 1200 bytes (at most 4096 connections).
+
+### Fixed
+
+- The `grpcx/ws-mux` server answers a WebSocket upgrade without
+  `Sec-WebSocket-Extensions` or `Sec-WebSocket-Protocol`. It used to
+  echo the client's offers, so a browser that offered
+  `permessage-deflate` sent compressed messages the server could not
+  read.
+
 ### Changed
 
 - The `grpcx/h3` transport announces RFC 9000 transport parameters
@@ -27,6 +67,12 @@ pipelines or the v2 wire pipelines transparently.
 
 ### Added
 
+- **`@grpcx/web`** (`ts/packages/grpcx-web`) — the browser client:
+  WebTransport first, WebSocket (`grpcx/ws-mux`) fallback, all four
+  call shapes, send backpressure, deadlines and cancellation, no
+  runtime dependencies.
+- SPEC: the gRPC mapping over WebTransport (one bidirectional stream
+  per call carrying `grpcx/tcp-mux` records).
 - **`transport-uds`** feature — AF_UNIX same-host transport.
   - `UdsConnection::connect(path, authority)` + the four
     `call_unary` / `call_server_streaming` /
@@ -419,6 +465,36 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
 
 ---
 
+## grpcx-h3 — Unreleased (browser WebTransport)
+
+### Added
+- `set_handshake_timeout_us`, `next_deadline_us` and `reset_stream_raw`
+  pass through to the QUIC connection.
+- QPACK and HPACK Huffman string decoding (RFC 7541 §5.2): literal
+  names and values with H=1 decode; bad padding or an EOS symbol is
+  `Error::QpackDecode`.
+- `Settings::h3_datagram` (`SETTINGS_H3_DATAGRAM`) and
+  `Settings::webtransport` (draft-02 `SETTINGS_ENABLE_WEBTRANSPORT`,
+  the revision Chrome speaks; any of the draft-02/07/13 ids counts on
+  receipt, see `WT_SETTING_IDS`).
+- `WT_BIDI_SIGNAL` (0x41): `accept_unknown_bi_stream` returns only
+  peer bidis that open with it, and `accept_request` skips them, in
+  either call order.
+- `track_raw_resets` / `take_raw_resets` (raw streams that ended by
+  reset or stop-sending) and `close_stream_raw`.
+
+### Fixed
+- A literal name with H=1 was read raw: the Huffman bit was masked off
+  before the string decoder saw it.
+- No Section Acknowledgment for a field section with Required Insert
+  Count 0 (RFC 9204 §4.4.1); Chrome closes the connection on one.
+
+### Removed
+- The bookkeeping of claimed bidi ids (it grew by one id per WebTransport
+  stream and was never read after the claim).
+
+---
+
 ## grpcx-h3 1.8.0 — 2026-06-12
 
 ### Added
@@ -564,6 +640,58 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
 - Data or a RESET_STREAM for a recently reset stream that moves its
   final size is `Error::FinalSize`.
 
+### Added (browser interop)
+- Connection ids are random (`random_cid`, `LOCAL_CID_LEN` = 8) on
+  both sides; a client's ids no longer derive from the server name.
+  `QuicConnection::new_server_with_cid` takes the id a router picked,
+  and `local_cid()` reports it.
+- RFC 9000 §7.3 id parameters: a client announces
+  `initial_source_connection_id`; a server starts TLS when the first
+  Initial arrives and announces `original_destination_connection_id`
+  and `initial_source_connection_id`; both sides announce
+  `max_datagram_frame_size` (65535). Each side checks the peer's ids
+  and fails with `Error::TransportParameter` on a mismatch. Opaque
+  (non-parameter) bytes on either side skip all of this, as before.
+- Initial and Handshake packets are acknowledged, and CRYPTO data is
+  cut into packets of at most 1100 bytes in both levels, so a
+  certificate chain or a ClientHello larger than one packet works.
+
+### Fixed (browser interop)
+- A server bounds its handshake (`set_handshake_timeout_us`, default
+  10 s from the first timed pump) whatever the liveness settings, and
+  before the client's address is validated (a Handshake packet from
+  it) sends at most three times the bytes it received (RFC 9000
+  §8.1), so a spoofed or junk Initial costs a bounded amount and ends.
+- A long-header packet that does not parse is dropped like one that
+  does not decrypt (RFC 9000 §12.2), instead of failing the handshake.
+- A server refuses client transport parameters only a server may send
+  (stateless_reset_token, preferred_address,
+  retry_source_connection_id, original_destination_connection_id).
+- A keepalive PING already sent moves the next keepalive deadline, so
+  a peer that vanished costs a few wakeups instead of a 1 ms spin until
+  the idle timeout; once the client's address is validated, held and
+  new datagrams all go out uncapped.
+- `next_deadline_us()` adds keepalive, idle and handshake deadlines to
+  `next_wakeup_us()`, so a driver can park until the next one;
+  `TransportParams::encode_with_max_idle_timeout(ms)`.
+- A datagram with several coalesced packets is read packet by packet
+  (RFC 9000 §12.2), and keys one packet unlocks open the next.
+- Truncated packet numbers (1 to 4 bytes) are expanded against the
+  largest received at each level (RFC 9000 §A.3); only 4-byte numbers
+  worked before.
+- A ClientHello spread over several Initial packets, with its CRYPTO
+  frames out of order, is reassembled (a real Chrome first flight is
+  a test fixture).
+- Packets that fail to decrypt, or whose length field overruns the
+  datagram, are dropped instead of failing the connection (RFC 9001
+  §5.5); a CONNECTION_CLOSE from the peer ends the connection with
+  `Error::ConnectionClosed`.
+- The received 1-RTT packet-number ranges kept for ACKs are capped at
+  32: every packet lost for good used to leave a range forever.
+- TLS output after the 1-RTT keys (session tickets) goes out in 1-RTT
+  CRYPTO frames, and a client feeds received 1-RTT CRYPTO to TLS;
+  tickets were sent at the Handshake level.
+
 ### Known limitations
 - A stream held back waits as long as the peer keeps it so; there is
   no time limit that closes the connection. Callers see the wait
@@ -657,6 +785,8 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
 ## grpcx-crypto — Unreleased (certificate reload)
 
 ### Added
+- `fill_random(out)` — bytes from the operating system's CSPRNG.
+- `TlsConfig` is `Clone` (a server config shares its `ServerConfig`).
 - `pem` module — RFC 7468 PEM reading: `certificates()` (every
   `CERTIFICATE` block, leaf first) and `private_key()` (PKCS#8, SEC1
   or PKCS#1). Base64 comes from the in-workspace `base64-rfc4648`
@@ -860,6 +990,32 @@ negotiation.
   lifted into the in-house 0-runtime-dep `stones` workspace crates
   (`byte-cursor`, `sha1-rfc3174`, `base64-rfc4648`, `http1-syntax`);
   the public surface is unchanged.
+
+---
+
+## grpcx-wt — Unreleased (browser WebTransport)
+
+### Fixed
+- `Session::close_stream` also forgets a stream that was reset before
+  its prefix arrived or before it was accepted.
+
+### Changed
+- Bidirectional streams open with the `0x41` signal
+  (`write_wt_bidi_prefix` / `read_wt_bidi_prefix`); uni streams keep
+  type `0x54`. A bidi without the signal stays an HTTP/3 request.
+- The CONNECT response carries `sec-webtransport-http3-draft: draft02`.
+
+### Added
+- `Session::answer(h3, request, headers, path)` — answer a CONNECT the
+  caller accepted: `200` and a session for `path`, `404` for another
+  path, `400` for anything else.
+- `DRAIN_WEBTRANSPORT_SESSION`: `Capsule::Drain`,
+  `encode_drain_capsule`, `Session::drain`, `Session::is_draining`.
+- `Session::close_stream` releases a finished stream's state.
+
+### Fixed
+- A capsule declaring more than `MAX_CAPSULE_LEN` (16 KiB) is an error
+  instead of an unbounded wait.
 
 ---
 

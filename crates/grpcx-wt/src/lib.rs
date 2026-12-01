@@ -13,7 +13,8 @@
 //! 1. WT-over-H/3 only; no H/2 fallback.
 //! 2. One H/3 connection hosts N sessions; session id = the
 //!    H/3 stream id of the CONNECT (RFC 9220 §3).
-//! 3. Stream type byte = `0x54` (draft-ietf-webtrans-http3 §4).
+//! 3. Uni streams open with type `0x54`, bidi streams with the
+//!    `0x41` signal, each followed by the session id.
 //! 4. Datagrams use RFC 9297 H/3 datagrams with a leading
 //!    session-id varint (draft §5).
 //! 5. `SETTINGS_ENABLE_CONNECT_PROTOCOL = 1` is the
@@ -35,27 +36,28 @@ extern crate std;
 pub mod __fuzz_helpers;
 
 mod capsule;
+mod classify;
 mod connect;
 mod framing;
 mod mux;
+mod server;
 mod sizes;
 mod varint;
 
 pub use capsule::{
-    CAPSULE_TYPE_CLOSE_WEBTRANSPORT_SESSION, Capsule, capsule_wire_len, decode_capsule,
-    encode_close_capsule,
+    CAPSULE_TYPE_CLOSE_WEBTRANSPORT_SESSION, CAPSULE_TYPE_DRAIN_WEBTRANSPORT_SESSION, Capsule,
+    MAX_CAPSULE_LEN, capsule_wire_len, decode_capsule, encode_close_capsule, encode_drain_capsule,
 };
 pub use connect::{
     build_connect_request_headers, build_connect_response_headers, parse_response_status,
     validate_connect_request,
 };
 pub use framing::{
-    WT_STREAM_TYPE, read_wt_datagram, read_wt_stream_prefix, write_wt_datagram,
-    write_wt_stream_prefix,
+    WT_BIDI_SIGNAL, WT_STREAM_TYPE, read_wt_bidi_prefix, read_wt_datagram, read_wt_stream_prefix,
+    write_wt_bidi_prefix, write_wt_datagram, write_wt_stream_prefix,
 };
 pub use mux::SessionMux;
 
-use crate::varint::read_varint;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use grpcx_h3::RequestStream;
@@ -91,6 +93,8 @@ pub struct Session {
     /// 0.6.0+: `true` once this side has emitted (or received)
     /// the close capsule.
     closed: bool,
+    /// The peer sent `DRAIN_WEBTRANSPORT_SESSION`.
+    draining: bool,
     /// Pending inbound datagram payloads classified for this
     /// session — populated by [`Session::poll`], drained by
     /// [`Session::recv_datagram`]. 0.5.0+: real field, no longer
@@ -149,11 +153,15 @@ impl Session {
         }
         let headers = connect::build_connect_request_headers(authority, path);
         let bootstrap_stream = h3.send_request(&headers)?;
-        Ok(Self {
+        Ok(Self::blank(bootstrap_stream, SessionSide::Client, false))
+    }
+
+    fn blank(bootstrap_stream: RequestStream, side: SessionSide, ready: bool) -> Self {
+        Self {
             session_id: bootstrap_stream.stream_id(),
             bootstrap_stream,
-            side: SessionSide::Client,
-            ready: false,
+            side,
+            ready,
             inbound_datagrams: Vec::new(),
             pending_peer_bi: Vec::new(),
             pending_peer_uni: Vec::new(),
@@ -164,7 +172,8 @@ impl Session {
             capsule_in_buf: Vec::new(),
             inbound_close: None,
             closed: false,
-        })
+            draining: false,
+        }
     }
 
     /// Drive the client-side bootstrap forward. After
@@ -216,25 +225,8 @@ impl Session {
             return Ok(None);
         };
         let (_authority, _path) = connect::validate_connect_request(&headers)?;
-        // Send the 200 OK back.
-        let response_headers = connect::build_connect_response_headers();
-        h3.write_headers(&req, &response_headers)?;
-        Ok(Some(Self {
-            session_id: req.stream_id(),
-            bootstrap_stream: req,
-            side: SessionSide::Server,
-            ready: true,
-            inbound_datagrams: Vec::new(),
-            pending_peer_bi: Vec::new(),
-            pending_peer_uni: Vec::new(),
-            unclassified_bi: BTreeMap::new(),
-            unclassified_uni: BTreeMap::new(),
-            unread_bi: BTreeMap::new(),
-            unread_uni: BTreeMap::new(),
-            capsule_in_buf: Vec::new(),
-            inbound_close: None,
-            closed: false,
-        }))
+        h3.write_headers(&req, &connect::build_connect_response_headers())?;
+        Ok(Some(Self::new_server(req)))
     }
 
     /// `true` once the bootstrap CONNECT has been answered
@@ -245,13 +237,16 @@ impl Session {
     }
 
     /// Open a new locally-initiated bidirectional WT stream on
-    /// this session. Writes the `[0x54][session_id]` prefix on
+    /// this session. Writes the `[0x41][session_id]` prefix on
     /// the underlying L4 bidi as the first bytes; the caller's
     /// subsequent [`Session::write_stream`] calls append after
     /// that prefix.
     pub fn open_bi(&mut self, h3: &mut grpcx_h3::Connection) -> Result<BidirectionalStream, Error> {
         let sid = h3.open_bi_raw();
-        self.write_wt_prefix(h3, sid)?;
+        let mut prefix = Vec::new();
+        framing::write_wt_bidi_prefix(self.session_id.0, &mut prefix)?;
+        h3.write_stream_raw(sid, &prefix, false)
+            .map_err(|e| Error::H3(grpcx_h3::Error::Quic(e)))?;
         Ok(BidirectionalStream { _sid: sid })
     }
 
@@ -301,114 +296,6 @@ impl Session {
         }))
     }
 
-    /// Drive cross-session stream classification: drain L5's
-    /// unknown-stream queues, peek `[0x54][session_id]` on each
-    /// new candidate, route any matching this session into
-    /// [`Session::accept_bi`] / [`Session::accept_uni`].
-    ///
-    /// Call once per pump cycle on the server side (and on the
-    /// client side if expecting server-initiated WT streams).
-    /// Idempotent; safe to call when nothing is pending.
-    ///
-    /// v0.4: single-session deployment. A peer-opened stream
-    /// whose session-id doesn't match this session's id reports
-    /// [`Error::Internal`] (v0.6 introduces multi-session
-    /// dispatch).
-    pub fn poll(&mut self, h3: &mut grpcx_h3::Connection) -> Result<(), Error> {
-        // Drain L5's queues — these come `pre-typed` for uni
-        // (L5 already consumed the `0x54` byte) and untyped for
-        // bidi (L5 has no way to classify a bidi's first byte
-        // generically). For uni, ignore any reserved type other
-        // than 0x54 (v0.4 doesn't know what to do with them; an
-        // L7+ owner can claim before us in v1.x).
-        while let Some((sid, type_code)) = h3.accept_unknown_uni_stream() {
-            if type_code == WT_STREAM_TYPE {
-                self.unclassified_uni.entry(sid.0).or_default();
-            }
-            // Else: silently drop the stream (we never read it).
-            // RFC 9114 §6.2.3 forward-compat — non-fatal.
-        }
-        while let Some(sid) = h3.accept_unknown_bi_stream() {
-            self.unclassified_bi.entry(sid.0).or_default();
-        }
-
-        // Try to fully classify each unclassified stream.
-        let uni_sids: Vec<u64> = self.unclassified_uni.keys().copied().collect();
-        for sid in uni_sids {
-            let mut new_bytes = Vec::new();
-            h3.read_stream_raw(StreamId(sid), &mut new_bytes);
-            let buf = self
-                .unclassified_uni
-                .get_mut(&sid)
-                .expect("just-walked sid");
-            buf.extend_from_slice(&new_bytes);
-            // L5 already peeled the `0x54` type byte; the buffer
-            // starts with the session-id varint.
-            let mut cursor: &[u8] = buf;
-            let parsed = read_varint(&mut cursor);
-            if let Ok(session_id) = parsed {
-                let consumed = buf.len() - cursor.len();
-                if session_id != self.session_id.0 {
-                    return Err(Error::Internal);
-                }
-                let remainder: Vec<u8> = buf[consumed..].to_vec();
-                self.unclassified_uni.remove(&sid);
-                self.pending_peer_uni.push(sid);
-                if !remainder.is_empty() {
-                    self.unread_uni.insert(sid, remainder);
-                }
-            }
-            // else: incomplete prefix, wait for more bytes next
-            // poll cycle.
-        }
-
-        let bi_sids: Vec<u64> = self.unclassified_bi.keys().copied().collect();
-        for sid in bi_sids {
-            let mut new_bytes = Vec::new();
-            h3.read_stream_raw(StreamId(sid), &mut new_bytes);
-            let buf = self.unclassified_bi.get_mut(&sid).expect("just-walked sid");
-            buf.extend_from_slice(&new_bytes);
-            // Bidi: the buffer starts with the full
-            // `[0x54 varint][session_id varint]` prefix.
-            let mut cursor: &[u8] = buf;
-            let type_ = match read_varint(&mut cursor) {
-                Ok(v) => v,
-                // Truncated — wait for more bytes.
-                Err(_) => continue,
-            };
-            if type_ != WT_STREAM_TYPE {
-                return Err(Error::BadStreamFrame);
-            }
-            let session_id = match read_varint(&mut cursor) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            if session_id != self.session_id.0 {
-                return Err(Error::Internal);
-            }
-            let consumed = buf.len() - cursor.len();
-            let remainder: Vec<u8> = buf[consumed..].to_vec();
-            self.unclassified_bi.remove(&sid);
-            self.pending_peer_bi.push(sid);
-            if !remainder.is_empty() {
-                self.unread_bi.insert(sid, remainder);
-            }
-        }
-
-        // 0.5.0+: drain L5's H/3 datagram queue and route by
-        // session id (RFC 9297 + RFC 9220 §5).
-        while let Some((stream_id, payload)) = h3.recv_h3_datagram() {
-            if stream_id.0 != self.session_id.0 {
-                return Err(Error::Internal);
-            }
-            self.inbound_datagrams.push(payload);
-        }
-
-        self.poll_bootstrap_capsules(h3)?;
-
-        Ok(())
-    }
-
     /// 0.6.0+: drain inbound capsule bytes off the bootstrap
     /// bidi (RFC 9297 §3.2 + RFC 9220 §4.4). Post-CONNECT-
     /// headers payload arrives as H/3 DATA frames; L5's
@@ -438,6 +325,7 @@ impl Session {
                                 self.closed = true;
                             }
                         }
+                        capsule::Capsule::Drain => self.draining = true,
                         capsule::Capsule::Unknown { .. } => {
                             // RFC 9297 §3.3 — unknown capsules are
                             // forward-compat skip; nothing to do.

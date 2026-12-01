@@ -1,0 +1,19 @@
+{
+  "name": "@grpcx/web",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "grpcx browser client: gRPC over the browser's WebTransport, with a WebSocket fallback speaking grpcx/ws-mux. No runtime dependencies.",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "files": ["lib", "src-ts"],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "tsc -p tsconfig.json --noEmit"
+  },
+  "license": "Apache-2.0 OR MIT",
+  "publishConfig": {
+    "access": "public"
+  }
+}

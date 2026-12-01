@@ -2,9 +2,10 @@
 //! http3 §4 + §5 (with RFC 9297 H/3 datagrams underneath).
 //!
 //! Two pure-function pairs:
-//! - [`write_wt_stream_prefix`] / [`read_wt_stream_prefix`] —
-//!   the leading two-varint sequence (`[0x54] [session_id]`) on
-//!   every WT-typed H/3 uni- or bidi-stream.
+//! - [`write_wt_stream_prefix`] / [`read_wt_stream_prefix`] and
+//!   the `_bidi_` pair — the leading two-varint sequence
+//!   (`[0x54] [session_id]` on uni streams, `[0x41]
+//!   [session_id]` on bidi streams).
 //! - [`write_wt_datagram`] / [`read_wt_datagram`] — the
 //!   `[quarter_stream_id] [payload]` wire shape of an RFC 9297
 //!   H/3 datagram carrying WT bytes.
@@ -13,8 +14,29 @@ use crate::Error;
 use crate::varint::{read_varint, varint_len, write_varint};
 use alloc::vec::Vec;
 
-/// WebTransport stream type byte (draft-ietf-webtrans-http3 §4).
+/// WebTransport unidirectional stream type (draft-ietf-webtrans-http3 §4.1).
 pub const WT_STREAM_TYPE: u64 = 0x54;
+pub use grpcx_h3::WT_BIDI_SIGNAL;
+
+/// Emit the bidirectional-stream prefix `[0x41] [session_id]`.
+pub fn write_wt_bidi_prefix(session_id: u64, out: &mut Vec<u8>) -> Result<(), Error> {
+    put_varint(WT_BIDI_SIGNAL, out)?;
+    put_varint(session_id, out)
+}
+
+/// Parse the bidirectional-stream prefix off the front of `buf`:
+/// `(session_id, bytes_consumed)`.
+///
+/// Errors with [`Error::BadStreamFrame`] if the stream does not
+/// open with `0x41` or the prefix is truncated.
+pub fn read_wt_bidi_prefix(buf: &[u8]) -> Result<(u64, usize), Error> {
+    let mut cursor = buf;
+    if read_varint(&mut cursor)? != WT_BIDI_SIGNAL {
+        return Err(Error::BadStreamFrame);
+    }
+    let session_id = read_varint(&mut cursor)?;
+    Ok((session_id, buf.len() - cursor.len()))
+}
 
 // ============================================================
 // Stream prefix.

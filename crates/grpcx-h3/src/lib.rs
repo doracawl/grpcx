@@ -42,8 +42,10 @@ pub mod __fuzz_helpers;
 
 mod connection;
 mod frame;
+mod huffman;
 mod qpack;
 mod qpack_dynamic;
+mod settings;
 mod sizes;
 mod stream;
 mod varint;
@@ -60,8 +62,10 @@ pub use qpack_dynamic::{
     DecoderInstruction, DynamicEntry, DynamicTable, EncoderInstruction, decode_decoder_instruction,
     decode_encoder_instruction, encode_decoder_instruction, encode_encoder_instruction,
 };
+pub use settings::WT_SETTING_IDS;
 pub use stream::{
-    StreamType, is_critical, is_unique_per_direction, read_stream_type, write_stream_type,
+    StreamType, WT_BIDI_SIGNAL, is_critical, is_unique_per_direction, read_stream_type,
+    write_stream_type,
 };
 
 // ============================================================
@@ -108,6 +112,15 @@ pub struct Settings {
     /// advertises that the server accepts the extended CONNECT
     /// method used by WebTransport.
     pub enable_connect_protocol: bool,
+    /// `SETTINGS_H3_DATAGRAM` (RFC 9297 §2.1.1) — `true`
+    /// advertises HTTP datagrams; the QUIC layer must accept
+    /// DATAGRAM frames (it always does).
+    pub h3_datagram: bool,
+    /// WebTransport over HTTP/3, draft-02 (the revision
+    /// Chrome speaks): sent as `SETTINGS_ENABLE_WEBTRANSPORT = 1`.
+    /// On received settings, `true` when the peer offers any
+    /// WebTransport revision (see [`WT_SETTING_IDS`]).
+    pub webtransport: bool,
 }
 
 // ============================================================

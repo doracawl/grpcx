@@ -15,6 +15,9 @@
 // - trailers-only response (error fast path): a single
 //   HEADERS section carrying `grpc-status`, no body.
 
+#[path = "transport_h3_serve.rs"]
+pub(crate) mod serve;
+
 use crate::transport_common::{ConnectedChannel, DatagramTransport};
 use crate::{
     Metadata, Method, RpcError, Server, Status, StatusCode, TransportKind, decode_all_frames,
@@ -547,8 +550,21 @@ impl Server {
     /// connection). The caller shuttles datagrams between
     /// the returned [`ServerConn`] and its peer.
     pub fn accept_h3(&self, tls: &TlsConfig) -> Result<ServerConn, RpcError> {
-        let quic = QuicConnection::new_server(tls, TransportParams::default().encode())
-            .map_err(|_| RpcError::Transport("quic server construction failed"))?;
+        let cid =
+            grpcx_quic::random_cid().map_err(|_| RpcError::Transport("quic: no randomness"))?;
+        self.accept_h3_with_cid(tls, cid)
+    }
+
+    /// [`accept_h3`](Self::accept_h3) with the local
+    /// connection id a router already picked.
+    pub(crate) fn accept_h3_with_cid(
+        &self,
+        tls: &TlsConfig,
+        cid: grpcx_quic::ConnectionId,
+    ) -> Result<ServerConn, RpcError> {
+        let quic =
+            QuicConnection::new_server_with_cid(tls, TransportParams::default().encode(), cid)
+                .map_err(|_| RpcError::Transport("quic server construction failed"))?;
         let mut conn = H3Connection::new_server(quic, Settings::default()).map_err(map_h3)?;
         // Server-side liveness is OFF by default (the gRPC
         // server convention): a blocking client doesn't
@@ -571,6 +587,19 @@ impl ServerConn {
     pub fn pump(&mut self, incoming: Option<&[u8]>) -> Result<Vec<Vec<u8>>, RpcError> {
         let now_us = self.epoch.elapsed().as_micros() as u64;
         self.conn.pump_at(incoming, now_us).map_err(map_h3)
+    }
+
+    /// Server handshake bound (µs), see
+    /// `QuicConnection::set_handshake_timeout_us`.
+    #[cfg(test)]
+    pub(crate) fn set_handshake_timeout_us(&mut self, timeout_us: u64) {
+        self.conn.set_handshake_timeout_us(timeout_us);
+    }
+
+    /// How long the connection's task may park.
+    pub(crate) fn park_hint(&self) -> core::time::Duration {
+        let now_us = self.epoch.elapsed().as_micros() as u64;
+        crate::quic_router::task_park(self.conn.next_deadline_us(), now_us)
     }
 
     /// Set the QUIC 1-RTT plaintext budget per datagram —
@@ -746,225 +775,5 @@ impl ConnectedChannel {
             channel,
             transport: Box::new(transport),
         })
-    }
-}
-
-/// Per-connection driver task: mirror of `drive_tcp_conn`
-/// with the router's inbox channel in place of a per-conn
-/// fd. Owns the session + a cloned socket (concurrent
-/// `send_to` on a shared UDP fd is kernel-safe); replies
-/// go straight out — the router only ever reads.
-/// Exits on conn error: one bad conn kills its task, not
-/// the server (the TCP-serve lesson).
-async fn drive_h3_conn(
-    mut conn: ServerConn,
-    rx: grpcx_rt::Receiver<alloc::vec::Vec<u8>>,
-    sock: std::net::UdpSocket,
-    peer: core::net::SocketAddr,
-    server: crate::Server,
-    stop: alloc::sync::Arc<core::sync::atomic::AtomicBool>,
-) {
-    use core::sync::atomic::Ordering;
-    let mut idle = 0u32;
-    // Passive idle GC (0.25) — see drive_tcp_conn.
-    let max_idle = server.max_connection_idle();
-    let mut last_inbound = std::time::Instant::now();
-    while !stop.load(Ordering::Relaxed) {
-        if let Some(budget) = max_idle
-            && last_inbound.elapsed() > budget
-        {
-            return; // reaped — router removes the inbox on Closed
-        }
-        let mut progressed = false;
-        while let Ok(dg) = rx.try_recv() {
-            progressed = true;
-            last_inbound = std::time::Instant::now();
-            let Ok(outs) = conn.pump(Some(&dg)) else {
-                return;
-            };
-            for out in outs {
-                // Best-effort, exactly like the previous
-                // single-thread loop — a dropped reply is
-                // QUIC loss recovery's job.
-                let _ = sock.send_to(&out, peer);
-            }
-        }
-        if conn.dispatch(&server).is_err() {
-            return;
-        }
-        let Ok(outs) = conn.pump(None) else {
-            return;
-        };
-        for out in outs {
-            progressed = true;
-            let _ = sock.send_to(&out, peer);
-        }
-        if progressed {
-            idle = 0;
-        } else if idle < 4 {
-            idle += 1;
-            grpcx_rt::yield_now().await;
-        } else {
-            // Park on the inbox; the 5 ms cap bounds both
-            // stop-flag latency and conn timer cadence
-            // (PTO / keepalive run off pump(None)).
-            match grpcx_rt::timeout(core::time::Duration::from_millis(5), rx.recv()).await {
-                Ok(Some(dg)) => {
-                    last_inbound = std::time::Instant::now();
-                    let Ok(outs) = conn.pump(Some(&dg)) else {
-                        return;
-                    };
-                    for out in outs {
-                        let _ = sock.send_to(&out, peer);
-                    }
-                    idle = 0;
-                }
-                // Router dropped the sender — shutdown.
-                Ok(None) => return,
-                Err(_) => {}
-            }
-        }
-    }
-}
-
-impl Server {
-    /// Bind `addr` (UDP) and serve registered services
-    /// until `stop` flips true — multi-core: the caller
-    /// thread is the ROUTER (owns the socket, routes
-    /// datagrams to per-peer sessions by source address,
-    /// parks on the socket fd when quiet); each connection
-    /// runs as its own task on a `grpcx_rt::Runtime`
-    /// (one slow handler no longer stalls — and one broken
-    /// conn no longer kills — every other connection).
-    pub fn listen_h3_until(
-        &self,
-        addr: &str,
-        tls: &TlsConfig,
-        stop: &core::sync::atomic::AtomicBool,
-    ) -> Result<(), RpcError> {
-        use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::collections::HashMap;
-
-        let sock =
-            std::net::UdpSocket::bind(addr).map_err(|_| RpcError::Transport("udp: bind failed"))?;
-        sock.set_nonblocking(true)
-            .map_err(|_| RpcError::Transport("udp: nonblocking failed"))?;
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(2)
-            .clamp(2, 8);
-        let rt = grpcx_rt::Runtime::new(workers)
-            .map_err(|_| RpcError::Transport("rt: runtime init failed"))?;
-        let task_stop = alloc::sync::Arc::new(AtomicBool::new(false));
-        let live = alloc::sync::Arc::new(AtomicUsize::new(0));
-
-        let mut buf = vec![0u8; 65535];
-        let mut inboxes: HashMap<core::net::SocketAddr, grpcx_rt::Sender<alloc::vec::Vec<u8>>> =
-            HashMap::new();
-        #[cfg(any(
-            target_os = "linux",
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "freebsd"
-        ))]
-        let mut parker: Option<crate::transport_common::FdParker> = None;
-
-        while !stop.load(Ordering::Relaxed) {
-            let mut progressed = false;
-            // Drain the socket, routing by peer address.
-            loop {
-                match sock.recv_from(&mut buf) {
-                    Ok((n, from)) => {
-                        progressed = true;
-                        let dg = buf[..n].to_vec();
-                        let dg = match inboxes.get(&from) {
-                            Some(tx) => match tx.try_send(dg) {
-                                Ok(()) => continue,
-                                // Inbox full: DROP — UDP
-                                // semantics, QUIC loss
-                                // recovery owns it
-                                // (backpressure by loss).
-                                Err(grpcx_rt::TrySendError::Full(_)) => continue,
-                                // Conn task exited — fall
-                                // through to a fresh accept
-                                // (matches the old loop's
-                                // unknown-peer behavior).
-                                Err(grpcx_rt::TrySendError::Closed(dg)) => {
-                                    inboxes.remove(&from);
-                                    dg
-                                }
-                            },
-                            None => dg,
-                        };
-                        let conn = self.accept_h3(tls)?;
-                        let (tx, rx) = grpcx_rt::channel(256);
-                        let _ = tx.try_send(dg);
-                        inboxes.insert(from, tx);
-                        let sock_clone = sock
-                            .try_clone()
-                            .map_err(|_| RpcError::Transport("udp: clone failed"))?;
-                        let server = self.clone();
-                        let task_stop = alloc::sync::Arc::clone(&task_stop);
-                        let live = alloc::sync::Arc::clone(&live);
-                        live.fetch_add(1, Ordering::AcqRel);
-                        rt.spawn(async move {
-                            drive_h3_conn(conn, rx, sock_clone, from, server, task_stop).await;
-                            live.fetch_sub(1, Ordering::AcqRel);
-                        });
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                    Err(_) => {
-                        task_stop.store(true, Ordering::Relaxed);
-                        return Err(RpcError::Transport("udp: recv failed"));
-                    }
-                }
-            }
-            if !progressed {
-                // Quiet socket: park in the reactor for one
-                // stall slice (bounds stop-flag latency to
-                // ~500 µs) instead of yield-spinning.
-                #[cfg(any(
-                    target_os = "linux",
-                    target_os = "macos",
-                    target_os = "ios",
-                    target_os = "freebsd"
-                ))]
-                {
-                    use std::os::fd::AsRawFd;
-                    if parker.is_none() {
-                        parker = Some(crate::transport_common::FdParker::new(sock.as_raw_fd())?);
-                    }
-                    if let Some(p) = parker.as_mut() {
-                        p.park(crate::transport_common::PARK_SLICE)?;
-                    }
-                }
-                #[cfg(not(any(
-                    target_os = "linux",
-                    target_os = "macos",
-                    target_os = "ios",
-                    target_os = "freebsd"
-                )))]
-                std::thread::yield_now();
-            }
-        }
-
-        // Wind down: drop the inboxes so parked workers see
-        // the disconnect, mirror the stop flag, dead-man cap
-        // exactly like the TCP serve loop.
-        task_stop.store(true, Ordering::Relaxed);
-        inboxes.clear();
-        let deadline = std::time::Instant::now() + core::time::Duration::from_secs(2);
-        while live.load(Ordering::Acquire) > 0 && std::time::Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        Ok(())
-    }
-
-    /// [`listen_h3_until`](Self::listen_h3_until) without
-    /// a stop flag — serves forever (the tonic
-    /// `serve(addr)` shape).
-    pub fn listen_h3(&self, addr: &str, tls: &TlsConfig) -> Result<(), RpcError> {
-        let stop = core::sync::atomic::AtomicBool::new(false);
-        self.listen_h3_until(addr, tls, &stop)
     }
 }
