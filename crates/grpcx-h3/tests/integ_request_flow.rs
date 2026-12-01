@@ -169,3 +169,44 @@ fn a_body_cap_bounds_each_read() {
     }
     assert!(max_held <= 4096 + 1024, "server held {max_held} bytes");
 }
+
+/// A DATA frame far larger than the body cap does not wait whole
+/// in the server's reassembly buffer: its payload counts against
+/// the cap as it arrives, so the server stops reading QUIC and the
+/// peer is held to about the cap plus one stream window.
+#[test]
+fn a_body_cap_bounds_a_large_data_frame() {
+    let mut p = Pair::new();
+    let req = p
+        .client
+        .send_request(&[
+            h(b":method", b"POST"),
+            h(b":scheme", b"https"),
+            h(b":path", b"/svc/Method"),
+            h(b":authority", b"loopback.example"),
+        ])
+        .unwrap();
+    let mut srv = None;
+    for _ in 0..16 {
+        p.cycle();
+        if let Some(rs) = p.server.accept_request().unwrap() {
+            srv = Some(rs);
+            break;
+        }
+    }
+    let srv = srv.expect("request accepted");
+    p.server.set_request_body_cap(&srv, 4096);
+    // one DATA frame of 1 MiB
+    p.client.write_data(&req, &vec![7u8; 1 << 20]).unwrap();
+    let mut wire = 0usize;
+    for _ in 0..400 {
+        wire += p.to_s.iter().map(Vec::len).sum::<usize>();
+        p.cycle();
+    }
+    let (held, _) = p.server.data_buffer_status(&srv);
+    assert!(held >= 4096, "the body filled to the cap: {held}");
+    assert!(
+        wire < 4096 + 4 * WINDOW as usize,
+        "the client sent {wire} bytes into a body nobody reads"
+    );
+}

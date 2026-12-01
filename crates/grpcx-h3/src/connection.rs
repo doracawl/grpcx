@@ -32,6 +32,7 @@ use crate::qpack_dynamic::{
 mod quic_knobs;
 mod raw_streams;
 mod request_bufs;
+mod request_drain;
 mod request_flow;
 
 use crate::settings::{parse_settings, serialize_settings};
@@ -159,9 +160,12 @@ struct RequestState {
     /// `grpc-status` here. v1.3 layer-up patch for L10.
     received_trailers: Option<Vec<Header>>,
     trailers_dispatched: bool,
-    /// Unread body bytes past which no more are taken from QUIC
-    /// (`None`: unbounded).
+    /// Unread body and unparsed bytes past which no more are
+    /// taken from QUIC (`None`: unbounded).
     body_cap: Option<usize>,
+    /// Payload bytes of the current DATA frame still to come;
+    /// they go to `body` as they arrive, not through `in_buf`.
+    data_left: u64,
 }
 
 impl Connection {
@@ -572,148 +576,6 @@ impl Connection {
         let sids: Vec<u64> = self.requests.keys().copied().collect();
         for sid in sids {
             self.drain_one_request(sid)?;
-        }
-        Ok(())
-    }
-
-    /// Drain L4 bytes for one already-registered bidi `sid` into
-    /// its `RequestState`, then run the H/3 frame decoder over
-    /// what's accumulated. Used both by `pump`'s per-cycle
-    /// `drain_request_streams` and by `accept_request` (which
-    /// drains synchronously on pop so a just-accepted request's
-    /// HEADERS are immediately available via `read_headers`).
-    fn drain_one_request(&mut self, sid: u64) -> Result<(), Error> {
-        {
-            // Read straight into the request's reassembly
-            // buffer — the old bounce through a temporary
-            // Vec doubled the copy on every bulk drain.
-            let st = self.requests.get_mut(&sid).expect("registered sid");
-            // a full body leaves the bytes in QUIC, whose credit
-            // then holds the peer back
-            let (_, fin) = match st.body_cap {
-                None => self.quic.read_stream(StreamId(sid), &mut st.in_buf),
-                // take no more than the cap has room for
-                Some(cap) if st.body.len() < cap => {
-                    let room = cap - st.body.len();
-                    self.quic
-                        .read_stream_max(StreamId(sid), &mut st.in_buf, room)
-                }
-                Some(_) => (0, false),
-            };
-            if fin {
-                st.body_fin = true;
-            }
-        }
-
-        // Deferred-drain cursor: the per-frame
-        // `in_buf.drain(..)` memmoved the whole remaining
-        // tail once per frame (hot on the 64 KiB profile —
-        // several DATA frames per burst); track consumed
-        // bytes and drain ONCE on exit instead.
-        let mut consumed: usize = 0;
-        loop {
-            // DATA fast path: stream the payload straight from
-            // `in_buf` into `body` — `decode_frame` would copy
-            // it into an owned `Frame` and the match arm would
-            // copy it again (the double copy showed up hot on
-            // the 64 KiB profile).
-            {
-                let st = self.requests.get_mut(&sid).expect("registered sid");
-                let mut cursor: &[u8] = &st.in_buf[consumed..];
-                let before_len = cursor.len();
-                if let Ok(ty) = crate::varint::read_varint(&mut cursor)
-                    && ty == crate::frame::TYPE_DATA
-                {
-                    let Ok(len) = crate::varint::read_varint(&mut cursor) else {
-                        break; // header incomplete — wait for more bytes
-                    };
-                    let hdr = before_len - cursor.len();
-                    let len = len as usize;
-                    if cursor.len() < len {
-                        break; // payload incomplete
-                    }
-                    let start = consumed + hdr;
-                    // (split borrow: body and in_buf are
-                    // disjoint fields of the same state)
-                    let (body, in_buf) = (&mut st.body, &st.in_buf);
-                    body.extend_from_slice(&in_buf[start..start + len]);
-                    consumed += hdr + len;
-                    continue;
-                }
-            }
-            // Pull one frame out of `in_buf` in a tight scope so
-            // the per-frame match below can re-borrow `self`.
-            let frame = {
-                let st = self.requests.get_mut(&sid).expect("registered sid");
-                let mut cursor: &[u8] = &st.in_buf[consumed..];
-                let before_len = cursor.len();
-                match decode_frame(&mut cursor) {
-                    Ok(f) => {
-                        consumed += before_len - cursor.len();
-                        f
-                    }
-                    Err(_) => break,
-                }
-            };
-            match frame {
-                Frame::Headers {
-                    encoded_field_section,
-                } => {
-                    // First HEADERS = request / response header
-                    // section; second HEADERS = trailing
-                    // section (RFC 9114 §4.1 `HEADERS DATA*
-                    // HEADERS` — gRPC's `grpc-status` rides
-                    // there). Decoding goes against
-                    // `peer_dynamic_table`; if it's empty the
-                    // path behaves identically to static-only.
-                    // A third HEADERS frame is a peer protocol
-                    // violation and is dropped.
-                    let slot = self.requests.get(&sid).map(|st| {
-                        (
-                            st.received_headers.is_some(),
-                            st.received_trailers.is_some(),
-                        )
-                    });
-                    let slot = match slot {
-                        Some((false, _)) => 0,    // leading section
-                        Some((true, false)) => 1, // trailing section
-                        _ => 2,                   // excess — drop
-                    };
-                    if slot < 2 {
-                        let hdrs = crate::qpack::decode_field_section_with_table(
-                            &encoded_field_section,
-                            &self.peer_dynamic_table,
-                        )?;
-                        let st = self.requests.get_mut(&sid).expect("registered sid");
-                        if slot == 0 {
-                            st.received_headers = Some(hdrs);
-                        } else {
-                            st.received_trailers = Some(hdrs);
-                        }
-                        // Queue Section-Ack on the local decoder
-                        // stream (flushed next pump) — only for a
-                        // section that referenced the dynamic
-                        // table: RFC 9204 §4.4.1 forbids it when
-                        // the Required Insert Count (first byte,
-                        // encoded 0 = no reference) is zero.
-                        if encoded_field_section.first() != Some(&0) {
-                            self.pending_section_acks.push(sid);
-                        }
-                    }
-                }
-                Frame::Data { payload } => {
-                    let st = self.requests.get_mut(&sid).expect("registered sid");
-                    st.body.extend_from_slice(&payload);
-                }
-                // Forward-compat: unknown / reserved frame types
-                // on request streams are reserved-skip per RFC
-                // 9114 §7.2.8.
-                _ => {}
-            }
-        }
-        if consumed > 0 {
-            let st = self.requests.get_mut(&sid).expect("registered sid");
-            st.in_buf.drain(..consumed);
         }
         Ok(())
     }

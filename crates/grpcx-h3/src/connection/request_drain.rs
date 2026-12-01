@@ -1,0 +1,149 @@
+//! Moving a request stream's bytes from QUIC into its state: DATA
+//! payload goes to the body as it arrives, other frames are
+//! decoded once whole.
+
+use super::Connection;
+use crate::{Error, Frame, decode_frame};
+use alloc::vec::Vec;
+use grpcx_quic::StreamId;
+
+impl Connection {
+    /// Drain L4 bytes for one already-registered bidi `sid` into
+    /// its `RequestState`, then run the H/3 frame decoder over
+    /// what's accumulated. Used both by `pump`'s per-cycle
+    /// `drain_request_streams` and by `accept_request` (which
+    /// drains synchronously on pop so a just-accepted request's
+    /// HEADERS are immediately available via `read_headers`).
+    pub(super) fn drain_one_request(&mut self, sid: u64) -> Result<(), Error> {
+        self.read_request_bytes(sid);
+        // Deferred-drain cursor: draining `in_buf` once per frame
+        // memmoved the whole tail every time; drain once on exit.
+        let mut consumed: usize = 0;
+        while let Some(frame) = self.next_request_frame(sid, &mut consumed) {
+            match frame {
+                Frame::Headers {
+                    encoded_field_section,
+                } => self.on_request_headers(sid, encoded_field_section)?,
+                Frame::Data { payload } => {
+                    let st = self.requests.get_mut(&sid).expect("registered sid");
+                    st.body.extend_from_slice(&payload);
+                }
+                // Forward-compat: unknown / reserved frame types
+                // on request streams are reserved-skip per RFC
+                // 9114 §7.2.8.
+                _ => {}
+            }
+        }
+        if consumed > 0 {
+            let st = self.requests.get_mut(&sid).expect("registered sid");
+            st.in_buf.drain(..consumed);
+        }
+        Ok(())
+    }
+
+    /// Read straight into the request's reassembly buffer, within
+    /// its body cap. A capped request counts its unparsed bytes
+    /// with its body: what stays in QUIC holds the peer back
+    /// through the stream's credit.
+    fn read_request_bytes(&mut self, sid: u64) {
+        let st = self.requests.get_mut(&sid).expect("registered sid");
+        let held = st.body.len() + st.in_buf.len();
+        let (_, fin) = match st.body_cap {
+            None => self.quic.read_stream(StreamId(sid), &mut st.in_buf),
+            Some(cap) if held < cap => {
+                self.quic
+                    .read_stream_max(StreamId(sid), &mut st.in_buf, cap - held)
+            }
+            // DATA never waits in `in_buf`, so this is one frame of
+            // another type larger than the cap: let it complete
+            Some(cap) if st.body.is_empty() => {
+                self.quic
+                    .read_stream_max(StreamId(sid), &mut st.in_buf, cap)
+            }
+            Some(_) => (0, false),
+        };
+        if fin {
+            st.body_fin = true;
+        }
+    }
+
+    /// Move DATA payload from `in_buf[*consumed..]` into the body
+    /// and return the next whole frame of another type, if any.
+    fn next_request_frame(&mut self, sid: u64, consumed: &mut usize) -> Option<Frame> {
+        let st = self.requests.get_mut(&sid).expect("registered sid");
+        loop {
+            if st.data_left > 0 {
+                let avail = st.in_buf.len() - *consumed;
+                let n = st.data_left.min(avail as u64) as usize;
+                if n == 0 {
+                    return None;
+                }
+                // split borrow: body and in_buf are disjoint fields
+                let (body, in_buf) = (&mut st.body, &st.in_buf);
+                body.extend_from_slice(&in_buf[*consumed..*consumed + n]);
+                *consumed += n;
+                st.data_left -= n as u64;
+                continue;
+            }
+            let mut cursor: &[u8] = &st.in_buf[*consumed..];
+            let before_len = cursor.len();
+            if let Ok(ty) = crate::varint::read_varint(&mut cursor)
+                && ty == crate::frame::TYPE_DATA
+            {
+                // header incomplete: wait for more bytes
+                let len = crate::varint::read_varint(&mut cursor).ok()?;
+                *consumed += before_len - cursor.len();
+                st.data_left = len;
+                continue;
+            }
+            let mut cursor: &[u8] = &st.in_buf[*consumed..];
+            let f = decode_frame(&mut cursor).ok()?;
+            *consumed += before_len - cursor.len();
+            return Some(f);
+        }
+    }
+
+    fn on_request_headers(
+        &mut self,
+        sid: u64,
+        encoded_field_section: Vec<u8>,
+    ) -> Result<(), Error> {
+        // First HEADERS = request / response header section;
+        // second HEADERS = trailing section (RFC 9114 §4.1
+        // `HEADERS DATA* HEADERS` — gRPC's `grpc-status` rides
+        // there). Decoding goes against `peer_dynamic_table`; if
+        // it's empty the path behaves identically to static-only.
+        // A third HEADERS frame is a peer protocol violation and
+        // is dropped.
+        let slot = self.requests.get(&sid).map(|st| {
+            (
+                st.received_headers.is_some(),
+                st.received_trailers.is_some(),
+            )
+        });
+        let slot = match slot {
+            Some((false, _)) => 0,    // leading section
+            Some((true, false)) => 1, // trailing section
+            _ => return Ok(()),       // excess — drop
+        };
+        let hdrs = crate::qpack::decode_field_section_with_table(
+            &encoded_field_section,
+            &self.peer_dynamic_table,
+        )?;
+        let st = self.requests.get_mut(&sid).expect("registered sid");
+        if slot == 0 {
+            st.received_headers = Some(hdrs);
+        } else {
+            st.received_trailers = Some(hdrs);
+        }
+        // Queue Section-Ack on the local decoder stream (flushed
+        // next pump) — only for a section that referenced the
+        // dynamic table: RFC 9204 §4.4.1 forbids it when the
+        // Required Insert Count (first byte, encoded 0 = no
+        // reference) is zero.
+        if encoded_field_section.first() != Some(&0) {
+            self.pending_section_acks.push(sid);
+        }
+        Ok(())
+    }
+}
