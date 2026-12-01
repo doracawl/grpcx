@@ -15,7 +15,7 @@ fn an_hour_old_key_is_replaced_and_the_peer_follows() {
     let table = Table::default();
     let dev = DeviceSigner::new();
     table.add_device(b"d", dev.public, ProofForm::Signature);
-    let (i, mut r) = run(
+    let (mut i, mut r) = run(
         &rcfg,
         &table,
         full(b"d", identity_of(&rcfg)),
@@ -24,7 +24,7 @@ fn an_hour_old_key_is_replaced_and_the_peer_follows() {
     )
     .unwrap();
     let mut s = r.session.sealer(1).unwrap();
-    let mut o = i.session.opener(1);
+    let mut o = i.session.opener(1).unwrap();
     let t0 = Instant::now();
     let mut recs = Vec::new();
     for (k, at) in [
@@ -60,7 +60,7 @@ fn empty_and_large_records_round_trip() {
     let table = Table::default();
     let dev = DeviceSigner::new();
     table.add_device(b"d", dev.public, ProofForm::Signature);
-    let (mut i, r) = run(
+    let (mut i, mut r) = run(
         &rcfg,
         &table,
         full(b"d", identity_of(&rcfg)),
@@ -69,7 +69,7 @@ fn empty_and_large_records_round_trip() {
     )
     .unwrap();
     let mut s = i.session.sealer(u32::MAX).unwrap();
-    let mut o = r.session.opener(u32::MAX);
+    let mut o = r.session.opener(u32::MAX).unwrap();
     let big = vec![0xab; 1 << 20];
     for p in [&[][..], &big[..]] {
         let mut rec = Vec::new();
@@ -84,7 +84,7 @@ fn idle_ends_retire_a_used_key_at_their_deadlines() {
     let table = Table::default();
     let dev = DeviceSigner::new();
     table.add_device(b"d", dev.public, ProofForm::Signature);
-    let (mut i, r) = run(
+    let (mut i, mut r) = run(
         &rcfg,
         &table,
         full(b"d", identity_of(&rcfg)),
@@ -93,7 +93,7 @@ fn idle_ends_retire_a_used_key_at_their_deadlines() {
     )
     .unwrap();
     let mut s = i.session.sealer(2).unwrap();
-    let mut o = r.session.opener(2);
+    let mut o = r.session.opener(2).unwrap();
     let t0 = Instant::now();
     // a key that has sealed or opened nothing has no deadline
     assert_eq!(s.rekey_deadline(), None);
@@ -137,7 +137,7 @@ fn an_opener_that_retired_its_key_follows_a_sender_that_did_not() {
     let table = Table::default();
     let dev = DeviceSigner::new();
     table.add_device(b"d", dev.public, ProofForm::Signature);
-    let (mut i, r) = run(
+    let (mut i, mut r) = run(
         &rcfg,
         &table,
         full(b"d", identity_of(&rcfg)),
@@ -146,7 +146,7 @@ fn an_opener_that_retired_its_key_follows_a_sender_that_did_not() {
     )
     .unwrap();
     let mut s = i.session.sealer(2).unwrap();
-    let mut o = r.session.opener(2);
+    let mut o = r.session.opener(2).unwrap();
     let t0 = Instant::now();
     let mut rec = Vec::new();
     s.seal_at(t0, b"a", &mut rec).unwrap();

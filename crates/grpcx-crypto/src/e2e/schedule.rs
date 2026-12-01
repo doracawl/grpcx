@@ -5,7 +5,6 @@ use super::record::{RecordOpener, RecordSealer};
 use super::{E2eError, LABEL_PREFIX, zero};
 use crate::secret::Secret32;
 use crate::{Aead, ChaCha20Poly1305, Hash, Hkdf, Hmac, Sha256};
-use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 pub(crate) fn sha256(parts: &[&[u8]]) -> [u8; 32] {
@@ -161,8 +160,10 @@ pub struct Session {
     i2r: Secret32,
     r2i: Secret32,
     exporter: Secret32,
-    /// Streams a sealer was handed out for.
-    sealed_streams: BTreeSet<u32>,
+    /// Highest stream id a sealer was handed out for.
+    last_sealed: Option<u32>,
+    /// Highest stream id an opener was handed out for.
+    last_opened: Option<u32>,
 }
 
 /// The secrets a completed handshake hands on.
@@ -191,7 +192,8 @@ impl Session {
                 i2r: expand32(m, b"traffic i2r", &[]),
                 r2i: expand32(m, b"traffic r2i", &[]),
                 exporter: expand32(m, b"exporter", &[]),
-                sealed_streams: BTreeSet::new(),
+                last_sealed: None,
+                last_opened: None,
             },
             launch: LaunchTicket {
                 resume_id,
@@ -224,23 +226,30 @@ impl Session {
         }
     }
 
-    /// The sealer for records this end sends on `stream`; there is one
-    /// per stream for the session's life, since a second would start
-    /// the same key and counters again and reuse nonces.
+    /// The sealer for records this end sends on `stream`. Stream ids
+    /// of one direction only increase, so each gets one sealer for the
+    /// session's life: a second would start the same key and counters
+    /// again and reuse nonces.
     ///
     /// # Errors
-    /// [`E2eError::StreamInUse`] when `stream` already has a sealer.
+    /// [`E2eError::StreamInUse`] when `stream` is not above every id a
+    /// sealer was already handed out for.
     pub fn sealer(&mut self, stream: u32) -> Result<RecordSealer, E2eError> {
-        if !self.sealed_streams.insert(stream) {
-            return Err(E2eError::StreamInUse);
-        }
+        claim(&mut self.last_sealed, stream)?;
         Ok(RecordSealer::new(self.send_secret(), stream))
     }
 
-    /// An opener for records the peer sends on `stream`. Keep one per
-    /// stream: a second opener accepts the stream's records again.
-    pub fn opener(&self, stream: u32) -> RecordOpener {
-        RecordOpener::new(self.recv_secret(), stream)
+    /// The opener for records the peer sends on `stream`. Stream ids
+    /// of one direction only increase, so each gets one opener for the
+    /// session's life: a second would accept the stream's records
+    /// again.
+    ///
+    /// # Errors
+    /// [`E2eError::StreamInUse`] when `stream` is not above every id an
+    /// opener was already handed out for.
+    pub fn opener(&mut self, stream: u32) -> Result<RecordOpener, E2eError> {
+        claim(&mut self.last_opened, stream)?;
+        Ok(RecordOpener::new(self.recv_secret(), stream))
     }
 
     /// Derive application keying material bound to this session.
@@ -258,4 +267,14 @@ impl Session {
         self.export(b"confirmation code", &[], &mut b);
         (u64::from_be_bytes(b) % 1_000_000) as u32
     }
+}
+
+/// Take `stream` if it is above the highest id taken so far; keeping
+/// only that id makes the check constant-size for the session's life.
+fn claim(last: &mut Option<u32>, stream: u32) -> Result<(), E2eError> {
+    if last.is_some_and(|l| stream <= l) {
+        return Err(E2eError::StreamInUse);
+    }
+    *last = Some(stream);
+    Ok(())
 }

@@ -192,9 +192,14 @@ prev      = counter of the previous record on this stream and
 generation of a counter = counter >> 24
 ```
 
-- A session hands out one sealer per stream id and direction; asking
-  again for the same stream is refused (`StreamInUse`), since a second
-  sealer would start from `K_0` and counter 0 again and reuse nonces.
+- Stream ids of one direction only increase, as in HTTP/2: a session
+  hands out a sealer (and an opener) only for an id above every id it
+  already handed one out for, and refuses any other (`StreamInUse`).
+  A second sealer for a stream would start from `K_0` and counter 0
+  again and reuse nonces; a second opener would accept the stream's
+  records again, so a relay could replay a whole stream. The session
+  keeps only the highest id per direction, so its memory does not grow
+  with the number of streams.
 - The sender's counter starts at 0 and only increases. After 2^24
   records under one key, or one hour after the key sealed its first
   record, it moves to the first counter of the next generation and

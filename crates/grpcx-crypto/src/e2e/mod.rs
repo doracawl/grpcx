@@ -109,7 +109,8 @@ pub enum E2eError {
     /// The stream has ended: its end-of-stream record was sealed or
     /// opened.
     Ended,
-    /// A sealer for this stream was already handed out.
+    /// The stream id is not above every id already handed a sealer
+    /// (or an opener) in this direction: it was used before.
     StreamInUse,
     /// The randomness source or a primitive failed.
     Internal,

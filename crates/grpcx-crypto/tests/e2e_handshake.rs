@@ -85,7 +85,7 @@ fn pairing_then_full_then_resume() {
     let mut rec = Vec::new();
     i.session.sealer(7).unwrap().seal(b"old", &mut rec).unwrap();
     assert_eq!(
-        r2.session.opener(7).open(&mut rec),
+        r2.session.opener(7).unwrap().open(&mut rec),
         Err(E2eError::BadRecord)
     );
 }

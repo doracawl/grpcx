@@ -193,11 +193,17 @@ pub fn no_tamper(_: Msg, _: &mut Vec<u8>) {}
 /// Check both directions of a session carry records.
 pub fn exchange(i: &mut InitiatorDone, r: &mut ResponderDone) {
     for stream in [0u32, 1] {
-        let (mut s, mut o) = (i.session.sealer(stream).unwrap(), r.session.opener(stream));
+        let (mut s, mut o) = (
+            i.session.sealer(stream).unwrap(),
+            r.session.opener(stream).unwrap(),
+        );
         let mut rec = Vec::new();
         s.seal(b"from the device", &mut rec).unwrap();
         assert_eq!(o.open(&mut rec).unwrap(), b"from the device");
-        let (mut s, mut o) = (r.session.sealer(stream).unwrap(), i.session.opener(stream));
+        let (mut s, mut o) = (
+            r.session.sealer(stream).unwrap(),
+            i.session.opener(stream).unwrap(),
+        );
         let mut rec = Vec::new();
         s.seal(b"from the host", &mut rec).unwrap();
         assert_eq!(o.open(&mut rec).unwrap(), b"from the host");
