@@ -57,14 +57,25 @@ pipelines or the v2 wire pipelines transparently.
 - `TcpTransport` writes never spin: a full socket's bytes stay queued.
   A server connection parks until the socket is writable and, past
   1 MiB queued, stops reading and producing for that peer until it
-  drains; a blocking `send` parks in the kernel and fails after 30 s
-  without progress (it retried with yields, up to four million times,
-  inside a runtime worker).
+  drains, its streaming calls included (on a link without windows they
+  kept adding to the queue); a blocking `send` parks in the kernel and
+  fails after 30 s without progress (it retried with yields, up to four
+  million times, inside a runtime worker). A TLS server's handshake
+  queues its writes the same way instead of waiting for socket room.
 - ws-mux limits: a server keeps state only for streams a `HEADERS`
-  opened, at most 1024 streams and calls per link; the unread request
-  bytes of a link's calls are capped at 16 MiB together, and a plain
-  service on a windowed link collects at most 4 MiB of requests per
-  call (`RESOURCE_EXHAUSTED` past either).
+  opened, at most 1024 streams and calls per link, and answers a
+  `HEADERS` for an id already used with `RST`. On a link without
+  windows the unread request bytes of a link's calls and the request
+  bodies waiting for their call are capped at 16 MiB together; on any
+  link a plain service collects at most 4 MiB of requests per call,
+  and the plain calls collecting on a windowed link at most 16 MiB
+  together (windowed streaming calls are bounded by their windows and
+  do not count). Past a limit the stream ends with
+  `RESOURCE_EXHAUSTED`.
+- `grpcx-h3`: a request body cap counts the stream's unparsed bytes
+  too, and DATA payload moves to the body as it arrives, so a DATA
+  frame larger than the cap no longer waits whole in the reassembly
+  buffer.
 
 ### Added (WebTransport)
 - `transport-wt` feature (default): `serve_wt_until(addr, tls, path,
