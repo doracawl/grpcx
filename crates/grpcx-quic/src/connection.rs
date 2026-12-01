@@ -53,6 +53,7 @@ mod hostile_tests;
 mod hs_plane;
 mod liveness;
 mod reclaim;
+mod recv_read;
 mod send_credit;
 mod send_streams;
 pub(crate) mod stream_ids;
@@ -815,31 +816,6 @@ impl Connection {
             st.sent_fin = true;
         }
         Ok(data.len())
-    }
-
-    /// Drain currently-buffered bytes from the named stream into
-    /// `out` and return `(bytes_read, fin)`. A `fin = true`
-    /// indicates the peer finished the stream.
-    pub fn read_stream(&mut self, stream: StreamId, out: &mut Vec<u8>) -> (usize, bool) {
-        if let Some(st) = self.streams.get_mut(&stream.0) {
-            let n = st.recv_buf.len();
-            if out.is_empty() {
-                // Zero-copy handoff: swap buffers instead
-                // of copying, recycling the caller's spare
-                // capacity into `recv_buf` for the next
-                // packet burst.
-                core::mem::swap(out, &mut st.recv_buf);
-                st.recv_buf.clear();
-            } else {
-                out.extend_from_slice(&st.recv_buf);
-                st.recv_buf.clear();
-            }
-            let fin = st.recv_fin;
-            self.flow_on_read(stream.0, n);
-            (n, fin)
-        } else {
-            (0, false)
-        }
     }
 
     /// Drain the sids whose stream life ended via reset

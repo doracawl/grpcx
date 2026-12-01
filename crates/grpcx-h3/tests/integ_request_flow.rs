@@ -122,3 +122,41 @@ fn a_capped_body_stops_the_sender_until_it_is_read() {
     assert!(sent >= 1 << 20);
     assert_eq!(got.len(), sent);
 }
+
+/// A body cap bounds what one read takes from QUIC, not only
+/// whether it reads: the server never holds much more than the
+/// cap, however much the peer's credit lets it send.
+#[test]
+fn a_body_cap_bounds_each_read() {
+    let mut p = Pair::new();
+    let req = p
+        .client
+        .send_request(&[
+            h(b":method", b"POST"),
+            h(b":scheme", b"https"),
+            h(b":path", b"/svc/Method"),
+            h(b":authority", b"loopback.example"),
+        ])
+        .unwrap();
+    let mut srv = None;
+    for _ in 0..16 {
+        p.cycle();
+        if let Some(rs) = p.server.accept_request().unwrap() {
+            srv = Some(rs);
+            break;
+        }
+    }
+    let srv = srv.expect("request accepted");
+    p.server.set_request_body_cap(&srv, 4096);
+    let chunk = vec![7u8; 1024];
+    let mut max_held = 0;
+    for _ in 0..200 {
+        while p.client.request_send_capacity(&req) > 0 {
+            p.client.write_data(&req, &chunk).unwrap();
+        }
+        p.cycle();
+        max_held = max_held.max(p.server.data_buffer_status(&srv).0);
+    }
+    assert!(max_held >= 4096, "the cap filled");
+    assert!(max_held <= 4096 + 1024, "server held {max_held} bytes");
+}

@@ -122,6 +122,9 @@ impl ServerConn {
         while let Some(rs) = self.conn.accept_request().map_err(map_h3)? {
             self.pending.push(rs);
         }
+        // a request reset before it completed never dispatches
+        let conn = &self.conn;
+        self.pending.retain(|rs| conn.request_exists(rs));
 
         let mut dispatched = self.start_streaming(server);
         let mut i = 0;
