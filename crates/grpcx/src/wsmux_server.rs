@@ -163,7 +163,11 @@ impl WsMuxServerConn {
         if !self.streams.contains_key(&sid) && !self.admit(sid, ty)? {
             return Ok(());
         }
+        let before = self.body_len(sid);
         route_mux_frame(&mut self.streams, msg)?;
+        if !self.calls.windowed {
+            self.charge_body(sid, before);
+        }
         if self.calls.windowed
             && ty == MUX_DATA
             && self
@@ -178,14 +182,17 @@ impl WsMuxServerConn {
 
     /// Whether a frame for `sid`, which has no state, may create
     /// some: only a HEADERS that opens a new id while fewer than
-    /// MAX_CALLS streams and calls are open. Frames for a stream
-    /// that ended are dropped; DATA or TRAILERS for an id that
-    /// never opened breaks a windowed link.
+    /// MAX_CALLS streams and calls are open. A HEADERS for an id
+    /// already used is answered with RST so the peer's call ends
+    /// instead of waiting; other frames for a stream that ended
+    /// are dropped; DATA or TRAILERS for an id that never opened
+    /// breaks a windowed link.
     fn admit(&mut self, sid: u32, ty: u8) -> Result<bool, RpcError> {
         match ty {
-            MUX_HEADERS if sid > self.max_opened => {
-                self.max_opened = sid;
-                if self.streams.len() + self.calls.len() >= MAX_CALLS {
+            MUX_HEADERS => {
+                let fresh = sid > self.max_opened;
+                self.max_opened = self.max_opened.max(sid);
+                if !fresh || self.streams.len() + self.calls.len() >= MAX_CALLS {
                     let rst = encode_mux_frame(sid, MUX_RST, false, &[]);
                     self.out_queue.push(binary_frame(rst, None));
                     return Ok(false);
@@ -203,6 +210,12 @@ impl WsMuxServerConn {
     #[cfg(test)]
     pub(crate) fn open_streams(&self) -> usize {
         self.streams.len() + self.calls.len()
+    }
+
+    /// Request body bytes held in streams no call took yet (tests).
+    #[cfg(test)]
+    pub(crate) fn held_bodies(&self) -> usize {
+        self.streams.values().map(|st| st.body.len()).sum()
     }
 
     /// Queue every streaming call's outbound frames.
@@ -246,7 +259,7 @@ impl WsMuxServerConn {
                     }
                     None => continue,
                 };
-            let st = self.streams.remove(&sid).expect("listed above");
+            let st = bodies::take_stream(&mut self.streams, &self.calls, sid);
             // admit() keeps streams and calls together within MAX_CALLS
             self.calls.insert(sid, shared, false, st);
             started += 1;
@@ -267,7 +280,7 @@ impl WsMuxServerConn {
             .map(|(sid, _)| *sid)
             .collect();
         for sid in ready {
-            let st = self.streams.remove(&sid).expect("collected above");
+            let st = bodies::take_stream(&mut self.streams, &self.calls, sid);
             for mux in dispatch_one_mux(server, sid, st)? {
                 // server→client frames go unmasked (RFC 6455 §5.1)
                 self.out_queue.push(binary_frame(mux, None));
@@ -281,70 +294,10 @@ impl WsMuxServerConn {
     }
 }
 
-impl crate::transport_common::TcpServeConn for WsMuxServerConn {
-    fn pump(&mut self, incoming: Option<&[u8]>) -> Result<Vec<Vec<u8>>, RpcError> {
-        WsMuxServerConn::pump(self, incoming)
-    }
-    fn dispatch(&mut self, server: &Server) -> Result<usize, RpcError> {
-        WsMuxServerConn::dispatch(self, server)
-    }
-    fn attach(&mut self, cx: crate::stream::ConnCtx) {
-        self.cx = Some(cx);
-    }
-}
-
-impl Server {
-    /// Bind a TCP listener and serve `grpcx/ws-mux` until
-    /// `stop` flips — the threaded L2-Runtime accept loop
-    /// (one task per connection), same as the other TCP
-    /// transports.
-    pub fn listen_ws_mux_until(
-        &self,
-        addr: &str,
-        stop: &core::sync::atomic::AtomicBool,
-    ) -> Result<(), RpcError> {
-        crate::transport_common::serve_tcp_until(self, addr, stop, |s| s.accept_ws_mux())
-    }
-
-    /// [`listen_ws_mux_until`](Self::listen_ws_mux_until)
-    /// without a stop flag — serves forever.
-    pub fn listen_ws_mux(&self, addr: &str) -> Result<(), RpcError> {
-        let stop = core::sync::atomic::AtomicBool::new(false);
-        self.listen_ws_mux_until(addr, &stop)
-    }
-
-    /// `grpcx/ws-mux` over TLS 1.3 — per-connection TLS
-    /// handshakes advance non-blockingly inside the shared
-    /// accept loop, exactly like
-    /// [`listen_h2_until`](Self::listen_h2_until).
-    #[cfg(feature = "transport-h2-tls")]
-    pub fn listen_ws_mux_tls_until(
-        &self,
-        addr: &str,
-        tls: &grpcx_crypto::TlsConfig,
-        stop: &core::sync::atomic::AtomicBool,
-    ) -> Result<(), RpcError> {
-        crate::transport_common::serve_tcp_until_with(
-            self,
-            addr,
-            stop,
-            |s| s.accept_ws_mux(),
-            |stream| crate::TlsTransport::accept_stream(stream, tls),
-        )
-    }
-
-    /// [`listen_ws_mux_tls_until`](Self::listen_ws_mux_tls_until)
-    /// without a stop flag — serves forever.
-    #[cfg(feature = "transport-h2-tls")]
-    pub fn listen_ws_mux_tls(
-        &self,
-        addr: &str,
-        tls: &grpcx_crypto::TlsConfig,
-    ) -> Result<(), RpcError> {
-        let stop = core::sync::atomic::AtomicBool::new(false);
-        self.listen_ws_mux_tls_until(addr, tls, &stop)
-    }
-}
+#[path = "wsmux_bodies.rs"]
+mod bodies;
+#[path = "wsmux_listen.rs"]
+mod listen;
 
 #[cfg(test)]
 #[path = "wsmux_server_tests.rs"]

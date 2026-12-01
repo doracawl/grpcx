@@ -8,7 +8,7 @@ use crate::mux::{
     encode_mux_frame,
 };
 use crate::stream::ConnCtx;
-use crate::stream::mux_calls::MAX_CALLS;
+use crate::stream::mux_calls::{LINK_BUDGET, MAX_CALLS};
 use crate::{Metadata, Server, encode_request_headers};
 use alloc::string::ToString;
 use alloc::sync::Arc;
@@ -96,5 +96,66 @@ fn frames_after_a_reset_create_no_stream() {
     conn.pump(Some(&frame(1, MUX_DATA, false, &[0; 5])))
         .unwrap();
     conn.pump(Some(&frame(1, MUX_DATA, true, &[]))).unwrap();
+    assert_eq!(conn.open_streams(), 0);
+}
+
+/// A server connection past an upgrade without windows.
+fn unwindowed() -> WsMuxServerConn {
+    let mut conn = Server::new().accept_ws_mux();
+    let (key, _) = derive_ws_entropy("test");
+    let hs = grpcx_ws::Handshake {
+        request_key: key,
+        ..grpcx_ws::Handshake::default()
+    };
+    let req = grpcx_ws::perform_client_handshake_request("test", "/grpcx-ws-mux", &hs);
+    conn.pump(Some(req.as_bytes())).unwrap();
+    assert!(conn.is_ready() && !conn.calls.windowed);
+    conn
+}
+
+/// Without windows, request bodies waiting for their END hold at
+/// most the link budget together; a stream that would pass it is
+/// answered and dropped.
+#[test]
+fn unwindowed_request_bodies_share_the_link_budget() {
+    let mut conn = unwindowed();
+    let chunk = alloc::vec![0u8; 64 * 1024];
+    let mut answered = 0;
+    for i in 0..40u32 {
+        conn.pump(Some(&headers(2 * i + 1))).unwrap();
+        for _ in 0..8 {
+            let out = conn
+                .pump(Some(&frame(2 * i + 1, MUX_DATA, false, &chunk)))
+                .unwrap();
+            answered += mux_types(&out)
+                .iter()
+                .filter(|(_, t)| *t == MUX_HEADERS)
+                .count();
+        }
+    }
+    let held = conn.held_bodies();
+    assert!(held <= LINK_BUDGET, "streams hold {held} bytes");
+    assert!(answered >= 1, "no stream was refused");
+    assert_eq!(
+        conn.calls
+            .budget()
+            .load(core::sync::atomic::Ordering::Relaxed),
+        held
+    );
+}
+
+/// A HEADERS that reuses an id gets RST, not silence the caller
+/// would wait out to its deadline.
+#[test]
+fn headers_for_a_used_id_are_reset() {
+    let mut conn = unwindowed();
+    let server = Server::new();
+    conn.pump(Some(&headers(1))).unwrap();
+    conn.pump(Some(&frame(1, MUX_DATA, true, &[]))).unwrap();
+    conn.dispatch(&server).unwrap();
+    // the dispatched call's answer
+    conn.pump(None).unwrap();
+    let out = conn.pump(Some(&headers(1))).unwrap();
+    assert_eq!(mux_types(&out), alloc::vec![(1, MUX_RST)]);
     assert_eq!(conn.open_streams(), 0);
 }
