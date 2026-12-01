@@ -16,8 +16,10 @@ pub(crate) const MAX_CALLS: usize = 1024;
 /// no windows (fairness between calls only).
 const UNWINDOWED_ROUND: usize = 256 * 1024;
 /// Bytes the calls of one link hold unread, together, before a
-/// call on a link without windows fails rather than add more;
-/// plain calls collecting their requests count in too.
+/// call on a link without windows fails rather than add more.
+/// Plain calls collecting their requests count in on both kinds
+/// of link, as do request bodies a server holds before their
+/// call starts on a link without windows.
 pub(crate) const LINK_BUDGET: usize = 16 << 20;
 
 #[derive(Default)]
@@ -68,7 +70,12 @@ impl MuxCalls {
     /// Add a call. On the server, `st` holds what arrived before
     /// the call started (headers already parsed).
     pub(crate) fn insert(&mut self, sid: u32, shared: Arc<Shared>, client: bool, st: RecvStream) {
-        shared.charge_to(Arc::clone(&self.budget));
+        // on a windowed link each call's unread bytes are bounded
+        // by its window already; only plain calls collecting
+        // their requests (batch.rs) count into the budget there
+        if !self.windowed {
+            shared.charge_to(Arc::clone(&self.budget));
+        }
         let mut call = MuxCall::new(shared, client, self.windowed);
         if !st.body.is_empty() {
             let _ = call.on_frame(crate::mux::MUX_DATA, false, &st.body);
@@ -111,6 +118,30 @@ mod tests {
     use super::*;
     use crate::mux::MUX_DATA;
     use grpcx_rt::Notify;
+
+    /// On a windowed link a call's unread bytes stay within its
+    /// window and do not count into the link budget, so slow
+    /// readers leave it to the plain calls collecting requests.
+    #[test]
+    fn windowed_calls_leave_the_budget_alone() {
+        let mut calls = MuxCalls::new(true);
+        let wake = Arc::new(Notify::new());
+        let chunk = [0u8; 64 * 1024 - 4];
+        let _held: Vec<Arc<Shared>> = (0..64u32)
+            .map(|i| {
+                let s = Shared::new(Arc::clone(&wake), false);
+                calls.insert(2 * i + 1, Arc::clone(&s), false, RecvStream::default());
+                for _ in 0..4 {
+                    calls
+                        .route(2 * i + 1, MUX_DATA, false, &chunk)
+                        .unwrap()
+                        .unwrap();
+                }
+                s
+            })
+            .collect();
+        assert_eq!(calls.budget().load(Ordering::Relaxed), 0);
+    }
 
     /// On a link without windows, calls nobody reads hold at most
     /// the link's budget together; the call that would pass it fails.
