@@ -28,6 +28,7 @@ mod deque;
 mod executor;
 #[cfg(all(feature = "iouring", target_os = "linux"))]
 pub mod iouring;
+mod notify;
 mod runtime;
 mod timer;
 
@@ -39,4 +40,5 @@ pub use executor::{
     Elapsed, Handle, Interval, JoinHandle, Readable, Sleep, Spawn, Timeout, Timer, block_on,
     interval, readable, sleep, spawn, timeout,
 };
+pub use notify::{Either, Notified, Notify, Race, race};
 pub use runtime::{RtHandle, Runtime, YieldNow, yield_now};
