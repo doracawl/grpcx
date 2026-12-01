@@ -5,11 +5,10 @@
 //!
 //! Concurrency is observed INSIDE the service (an atomic
 //! enter/exit counter recording its high-water mark), not
-//! through wall-clock bounds — noise-immune. The sleep per
-//! call stays well under the client's ~32 ms stall budget;
-//! on the old single-thread loop the same load serializes
-//! (high-water mark 1) and the tail clients stall out, so
-//! this suite fails loudly there either way.
+//! through wall-clock bounds — noise-immune: a call alone
+//! in flight waits briefly for a second one, so a parallel
+//! server shows overlap however the clients' handshakes
+//! spread out, and a serial one stays at high-water 1.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -37,6 +36,38 @@ impl Service for SlowEcho {
         let now = self.live.fetch_add(1, Ordering::AcqRel) + 1;
         self.high_water.fetch_max(now, Ordering::AcqRel);
         std::thread::sleep(std::time::Duration::from_millis(SLEEP_MS));
+        self.live.fetch_sub(1, Ordering::AcqRel);
+        Ok((request.to_vec(), Metadata::default()))
+    }
+}
+
+/// Parallelism probe: a call that finds no other call in
+/// flight waits (up to `OVERLAP_WAIT`) for one to enter, so
+/// overlap is observed whenever the server can run two
+/// calls at once, however the clients' arrivals spread out.
+struct Overlap {
+    live: Arc<AtomicUsize>,
+    high_water: Arc<AtomicUsize>,
+}
+
+const OVERLAP_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+impl Service for Overlap {
+    fn name(&self) -> &str {
+        "test.v1.SlowEcho"
+    }
+    fn dispatch(
+        &self,
+        _method: &str,
+        _metadata: &Metadata,
+        request: &[u8],
+    ) -> Result<(Vec<u8>, Metadata), RpcError> {
+        let now = self.live.fetch_add(1, Ordering::AcqRel) + 1;
+        self.high_water.fetch_max(now, Ordering::AcqRel);
+        let start = std::time::Instant::now();
+        while self.high_water.load(Ordering::Acquire) < 2 && start.elapsed() < OVERLAP_WAIT {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         self.live.fetch_sub(1, Ordering::AcqRel);
         Ok((request.to_vec(), Metadata::default()))
     }
@@ -100,7 +131,7 @@ fn run_parallelism_case(
     let stop = Arc::new(AtomicBool::new(false));
     let server_stop = stop.clone();
     let server_addr = addr.clone();
-    let svc = SlowEcho {
+    let svc = Overlap {
         live: live.clone(),
         high_water: high_water.clone(),
     };
@@ -356,7 +387,7 @@ fn slow_rpcs_are_served_in_parallel_h3() {
     let stop = Arc::new(AtomicBool::new(false));
     let server_stop = stop.clone();
     let server_addr = addr.clone();
-    let svc = SlowEcho {
+    let svc = Overlap {
         live: live.clone(),
         high_water: high_water.clone(),
     };
