@@ -162,7 +162,9 @@ impl RecordOpener {
     /// [`E2eError::Malformed`] for a record shorter than its overhead,
     /// [`E2eError::Replay`] for a counter that does not increase or
     /// skips a key generation, [`E2eError::BadRecord`] when
-    /// authentication fails. A refused record changes no state.
+    /// authentication fails. A refused record changes no state; the caller
+    /// treats it as the end of the stream, since the sender has spent its
+    /// counter and a later record may skip a key generation.
     pub fn open<'a>(&mut self, record: &'a mut [u8]) -> Result<&'a [u8], E2eError> {
         if record.len() < RECORD_OVERHEAD {
             return Err(E2eError::Malformed);

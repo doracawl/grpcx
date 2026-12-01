@@ -183,8 +183,11 @@ generation of a counter = counter >> 24
 - The receiver accepts a record only if its counter is greater than
   the last accepted one and its generation is the current one or the
   next; a next-generation key is installed only after a record under
-  it authenticates. A refused record changes no state. Replayed,
-  reordered or generation-skipping records are refused.
+  it authenticates. A refused record changes no state, but it ends the
+  stream: records are never retransmitted, so the sender has spent that
+  counter (and possibly moved to the next key), and a later record may
+  then skip a generation. Replayed, reordered or generation-skipping
+  records are refused.
 - Framing records on the transport is the caller's job.
 
 ## What the relay learns

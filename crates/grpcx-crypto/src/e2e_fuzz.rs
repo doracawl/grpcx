@@ -167,7 +167,9 @@ fn webauthn(f: &Fixture, rest: &[u8]) {
 /// A script of records over one stream: each step either opens an
 /// arbitrary record, or seals a valid one (at a clock offset from the
 /// input, so key changes happen), optionally corrupts it, and opens
-/// it. Valid records in order must always open.
+/// it. Valid records in order must always open. A corrupted record
+/// ends the script: the sealer has used its counter (and maybe moved to
+/// a new key), so the stream cannot go on, as on a real transport.
 pub fn drive_e2e_record(data: &[u8]) {
     let dir = Secret32::from_bytes([9; 32]);
     let mut sealer = RecordSealer::new(&dir, 1);
@@ -201,6 +203,7 @@ pub fn drive_e2e_record(data: &[u8]) {
                 let got = opener.open(&mut out).map(|p| p == chunk);
                 if corrupt {
                     assert!(got.is_err(), "corrupted record accepted");
+                    return;
                 } else {
                     assert_eq!(got, Ok(true), "valid record refused");
                 }
@@ -226,5 +229,7 @@ mod tests {
         drive_e2e_handshake(&[4, 2, 0, 3, 1]);
         drive_e2e_record(&spread);
         drive_e2e_record(&[1, 4, 200, 1, 2, 3, 4, 2, 4, 9, 1, 2, 3, 4]);
+        // a corrupted record after a time-driven key change, then another
+        drive_e2e_record(&[10, 0, 0, 47, 2, 62, 8, 0, 10, 4, 207, 0]);
     }
 }
