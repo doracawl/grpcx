@@ -37,26 +37,12 @@ impl<H: Hash> Hmac<H> {
             return Err(HmacError::BadLength);
         }
         let computed = self.ctx.sign();
-        if ct_eq(computed.as_ref(), tag) {
-            Ok(())
-        } else {
-            Err(HmacError::BadMac)
-        }
+        // ring keeps this comparison public only under a deprecated name;
+        // it is the one ring's own `hmac::verify` and AEAD tags use
+        #[allow(deprecated)]
+        let same = ring::constant_time::verify_slices_are_equal(computed.as_ref(), tag);
+        same.map_err(|_| HmacError::BadMac)
     }
-}
-
-/// Constant-time slice comparison. Standard subtle-style — accumulates
-/// the bitwise difference into a single byte so the loop never short-
-/// circuits on a mismatched position.
-pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff: u8 = 0;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 /// Failure mode reported by [`Hmac::verify`].
