@@ -295,7 +295,9 @@ session on path `/grpcx`. The server announces WebTransport with
 both `SETTINGS_ENABLE_WEBTRANSPORT` (draft-02, `0x2b603742`, which
 Chrome uses) and `SETTINGS_WT_ENABLED` (`0x2c7cf000`), and the
 `reset_stream_at` QUIC transport parameter, which WebKit on macOS
-requires; it
+requires (a received `RESET_STREAM_AT` is handled as `RESET_STREAM`:
+the reliable part is not delivered, and the stream is dropped whole);
+it
 accepts `:protocol` `webtransport` and `webtransport-h3` and answers
 with the draft-02 response header. Each call is one client-initiated
 bidirectional stream, and the stream carries `grpcx/tcp-mux` records
