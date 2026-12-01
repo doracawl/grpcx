@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use grpcx::{Liveness, Metadata, RpcError, StatusCode};
-use streaming_common::{Fixture, Kind, echo_once, method, settle};
+use grpcx::{Liveness, Metadata, Method, RpcError, RpcKind, StatusCode};
+use streaming_common::{Fixture, Kind, PLAIN, echo_once, method, settle};
 
 /// Largest number of 1 KiB messages a stalled call may let its
 /// sender queue: the sender's queue, its transport buffers and
@@ -219,4 +219,38 @@ fn idle_costs_no_wakeups_h3() {
 #[test]
 fn idle_costs_no_wakeups_ws_mux() {
     idle_costs_no_wakeups(Kind::WsMux);
+}
+
+/// A plain service on a windowed ws-mux link collects its
+/// requests before answering: within the cap it answers, past it
+/// the call fails with RESOURCE_EXHAUSTED instead of collecting on.
+#[test]
+fn plain_call_collects_within_a_cap() {
+    let f = Fixture::start(Kind::WsMux);
+    let ch = f.connect(None);
+    let plain = |n: usize| {
+        let m = Method {
+            service: PLAIN.into(),
+            method: "Count".into(),
+            kind: RpcKind::ClientStreaming,
+        };
+        let (tx, rx) = ch.open(&m, &Metadata::default()).unwrap();
+        let msg = vec![3u8; 64 * 1024];
+        let sender = std::thread::spawn(move || {
+            for _ in 0..n {
+                if tx.blocking_send(&msg).is_err() {
+                    break;
+                }
+            }
+            tx.close();
+        });
+        let r = rx.blocking_recv();
+        sender.join().unwrap();
+        r
+    };
+    assert_eq!(plain(16).unwrap().unwrap(), b"16");
+    match plain(160) {
+        Err(RpcError::Status(s)) => assert_eq!(s.code, StatusCode::ResourceExhausted),
+        other => panic!("10 MiB of requests: {other:?}"),
+    }
 }

@@ -141,7 +141,7 @@ impl MuxCall {
         Ok(())
     }
 
-    fn overflowed(&mut self) {
+    pub(crate) fn overflowed(&mut self) {
         self.shared.fail(RpcError::Status(status(
             StatusCode::ResourceExhausted,
             "messages not read fast enough",

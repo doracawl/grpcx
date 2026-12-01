@@ -14,6 +14,7 @@ use crate::{Metadata, RpcError, Status, StatusCode};
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use core::task::Waker;
 use grpcx_rt::Notify;
 use std::sync::{Mutex, MutexGuard};
@@ -56,6 +57,14 @@ pub(crate) struct State {
     failed: Option<RpcError>,
     tx_alive: bool,
     rx_alive: bool,
+    /// The link-wide count of unread bytes this call adds to.
+    budget: Option<Arc<AtomicUsize>>,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.uncharge(self.in_buf.len() - self.in_pos);
+    }
 }
 
 pub(crate) struct Shared {
@@ -66,13 +75,12 @@ pub(crate) struct Shared {
 
 impl Shared {
     pub(crate) fn new(conn: Arc<Notify>, client: bool) -> Arc<Self> {
+        let mut st = State::default();
+        st.tx_alive = true;
+        st.rx_alive = true;
+        st.reported_allowed = IN_CAP as u64;
         Arc::new(Shared {
-            st: Mutex::new(State {
-                tx_alive: true,
-                rx_alive: true,
-                reported_allowed: IN_CAP as u64,
-                ..State::default()
-            }),
+            st: Mutex::new(st),
             conn,
             client,
         })
@@ -84,6 +92,14 @@ impl Shared {
 
     pub(crate) fn wake_conn(&self) {
         self.conn.notify();
+    }
+
+    /// Count this call's unread bytes into `budget` from now on.
+    #[cfg(feature = "transport-ws-mux")]
+    pub(crate) fn charge_to(&self, budget: Arc<AtomicUsize>) {
+        let mut st = self.lock();
+        budget.fetch_add(st.in_buf.len() - st.in_pos, Ordering::Relaxed);
+        st.budget = Some(budget);
     }
 
     // ---- connection side ----
@@ -123,6 +139,7 @@ impl Shared {
 
     /// Append received message bytes. `Err` when the head message
     /// declares more than [`MAX_MESSAGE`]; the call has failed.
+    #[cfg(any(feature = "transport-ws-mux", feature = "transport-wt"))]
     pub(crate) fn push_in(&self, bytes: &[u8]) -> Result<(), ()> {
         self.fill_in(|buf| {
             buf.extend_from_slice(bytes);
@@ -143,6 +160,9 @@ impl Shared {
             }
             let n = fill(&mut st.in_buf);
             st.in_total += n as u64;
+            if let Some(b) = &st.budget {
+                b.fetch_add(n, Ordering::Relaxed);
+            }
             if st.head_len().is_some_and(|l| l > MAX_MESSAGE) {
                 st.failed = Some(RpcError::Status(Status {
                     code: StatusCode::ResourceExhausted,
@@ -276,6 +296,8 @@ impl Shared {
     pub(crate) fn rx_dropped(&self) {
         let mut st = self.lock();
         st.rx_alive = false;
+        let unread = st.in_buf.len() - st.in_pos;
+        st.uncharge(unread);
         st.in_buf = Vec::new();
         st.in_pos = 0;
         drop(st);
@@ -313,6 +335,12 @@ fn wake2(w: (Option<Waker>, Option<Waker>)) {
 }
 
 impl State {
+    fn uncharge(&self, n: usize) {
+        if let Some(b) = &self.budget {
+            b.fetch_sub(n, Ordering::Relaxed);
+        }
+    }
+
     fn unread(&self) -> &[u8] {
         &self.in_buf[self.in_pos..]
     }
@@ -347,6 +375,7 @@ impl State {
         let msg = self.in_buf[start..start + len].to_vec();
         self.in_pos = start + len;
         self.in_consumed += (FRAME_HEADER + len) as u64;
+        self.uncharge(FRAME_HEADER + len);
         if self.in_pos * 2 >= self.in_buf.len() {
             self.in_buf.drain(..self.in_pos);
             self.in_pos = 0;

@@ -206,7 +206,8 @@ impl WsMuxServerConn {
                 match crate::stream::start_server_call(server, cx, &service, &method, &meta) {
                     Some(s) => s,
                     None if self.calls.windowed => {
-                        crate::stream::start_batch_call(server, cx, service, method, meta)
+                        let budget = self.calls.budget();
+                        crate::stream::start_batch_call(server, cx, service, method, meta, budget)
                     }
                     None => continue,
                 };

@@ -18,6 +18,37 @@ use grpcx_rt::Notify;
 use rcgen::{CertificateParams, KeyPair, PKCS_ED25519};
 
 pub const SERVICE: &str = "test.v1.Stream";
+/// A plain (batch) service: answers with how many requests came.
+pub const PLAIN: &str = "test.v1.Plain";
+
+pub struct PlainSvc;
+
+impl grpcx::Service for PlainSvc {
+    fn name(&self) -> &str {
+        PLAIN
+    }
+
+    fn dispatch(
+        &self,
+        _m: &str,
+        _md: &Metadata,
+        req: &[u8],
+    ) -> Result<(Vec<u8>, Metadata), RpcError> {
+        Ok((req.to_vec(), Metadata::default()))
+    }
+
+    fn dispatch_streaming(
+        &self,
+        _m: &str,
+        _md: &Metadata,
+        requests: &[Vec<u8>],
+    ) -> Result<(Vec<Vec<u8>>, Metadata), RpcError> {
+        Ok((
+            vec![requests.len().to_string().into_bytes()],
+            Metadata::default(),
+        ))
+    }
+}
 
 #[derive(Default)]
 pub struct SvcState {
@@ -189,6 +220,7 @@ impl Fixture {
         let state = Arc::new(SvcState::default());
         let mut server = Server::new();
         server.register_streaming(Box::new(TestSvc(Arc::clone(&state))));
+        server.register(Box::new(PlainSvc));
         let addr = format!("127.0.0.1:{}", free_port(kind));
         let stop = Arc::new(AtomicBool::new(false));
         let (client_tls, server_tls) = tls_pair();
