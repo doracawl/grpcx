@@ -7,7 +7,42 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-(see [1.3.1] below)
+### Added
+
+- `e2e`: an end-to-end encrypted channel through an untrusted relay.
+  SIGMA-I style handshake (X25519 ephemeral keys, Ed25519 responder
+  identity, ECDSA P-256 device key that may stay in a hardware store
+  and signs a 32-byte challenge on request), pairing with a one-time
+  key mixed into the handshake secret, resume handshake with a launch
+  key, version-range negotiation bound into the transcript. Record
+  layer `[u64 counter][ciphertext][tag]` over ChaCha20-Poly1305 with
+  the stream id in the nonce and the previous counter in the
+  associated data (a dropped record fails the next one), one sealer
+  per stream and session, an authenticated end-of-stream record, and a
+  new key per direction and stream every 2^24 records or one hour
+  (`rekey_if_due` retires a used key on an idle stream). A pairing
+  offer (`PairingOffer`) pairs one device and never replaces a
+  recorded device id.
+  WebAuthn assertion verification (`verify_assertion`). The exact
+  message flow is in `E2E.md`.
+- `Ed25519KeyPair` (generate, from seed, sign);
+  `Ed25519::verify_fixed`.
+- `EcdsaP256::verify_der`, `verify_raw`, `generate_pkcs8`,
+  `public_key_of`, `sign_der`.
+- Known-answer tests: RFC 8032 §7.1 tests 1 and 2 through
+  `Ed25519KeyPair`, RFC 6979 §A.2.5 P-256 (raw and DER), the W3C
+  WebAuthn Level 3 §16.2 ES256 assertion.
+- Fuzz targets `e2e_handshake` and `e2e_record`.
+
+### Changed
+
+- `Hmac::verify` compares tags with ring's constant-time comparison
+  instead of a local loop.
+
+### Changed
+
+- The hash family and the HMAC / HKDF wrappers live in their own
+  modules; the crate root re-exports them under the same names.
 
 ## [1.3.1] - 2026-06-12
 

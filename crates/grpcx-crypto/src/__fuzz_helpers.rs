@@ -10,6 +10,8 @@ use crate::{
 };
 use alloc::vec::Vec;
 
+pub use crate::e2e_fuzz::{drive_e2e_handshake, drive_e2e_record};
+
 extern crate std;
 
 /// Drive `Aead::open_in_place` with arbitrary bytes per suite.
