@@ -202,7 +202,18 @@ per-stream flow control on the link, in both directions:
 
 Without the subprotocol neither side sends `WINDOW`; a stalled
 reader then holds back nothing but its own buffers, and an
-implementation bounds what it holds per stream on its own.
+implementation bounds what it holds on its own. grpcx holds at
+most 16 MiB of unread request bytes for all streams of one link
+together (and at most 4 MiB a plain, non-streaming call collects
+before it answers); a stream whose data would pass that ends with
+`RESOURCE_EXHAUSTED` and an `RST`.
+
+A server keeps state only for streams a `HEADERS` opened, at most
+1024 at a time (a `HEADERS` past that is answered with `RST`).
+Since ids ascend, a frame for an id at or below the highest one
+opened that has no state belongs to a stream that ended and is
+dropped; on a windowed link, `DATA` or `TRAILERS` for an id above
+it (a stream that never opened) is a protocol violation.
 
 ### Header-list serialization
 

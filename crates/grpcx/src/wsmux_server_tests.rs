@@ -1,0 +1,100 @@
+// Stream state a ws-mux server keeps for frames that arrive
+// outside a call's life.
+
+use super::super::{binary_frame, derive_ws_entropy};
+use super::WsMuxServerConn;
+use crate::mux::{
+    MUX_DATA, MUX_HEADERS, MUX_RST, WS_MUX_WINDOW_PROTOCOL, decode_mux_frame, encode_header_list,
+    encode_mux_frame,
+};
+use crate::stream::ConnCtx;
+use crate::stream::mux_calls::MAX_CALLS;
+use crate::{Metadata, Server, encode_request_headers};
+use alloc::string::ToString;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+/// A server connection past a windowed upgrade, and the runtime
+/// its calls run on.
+fn windowed() -> (WsMuxServerConn, grpcx_rt::Runtime) {
+    let rt = grpcx_rt::Runtime::new(1).unwrap();
+    let mut conn = Server::new().accept_ws_mux();
+    crate::transport_common::TcpServeConn::attach(
+        &mut conn,
+        ConnCtx {
+            rt: rt.handle(),
+            wake: Arc::new(grpcx_rt::Notify::new()),
+        },
+    );
+    let (key, _) = derive_ws_entropy("test");
+    let hs = grpcx_ws::Handshake {
+        request_key: key,
+        subprotocols: alloc::vec![WS_MUX_WINDOW_PROTOCOL.to_string()],
+        ..grpcx_ws::Handshake::default()
+    };
+    let req = grpcx_ws::perform_client_handshake_request("test", "/grpcx-ws-mux", &hs);
+    conn.pump(Some(req.as_bytes())).unwrap();
+    assert!(conn.calls.windowed);
+    (conn, rt)
+}
+
+fn frame(sid: u32, ty: u8, end: bool, payload: &[u8]) -> Vec<u8> {
+    binary_frame(encode_mux_frame(sid, ty, end, payload), Some([1, 2, 3, 4]))
+}
+
+fn headers(sid: u32) -> Vec<u8> {
+    let h = encode_request_headers("test.v1.Plain", "Count", "test", &Metadata::default());
+    frame(sid, MUX_HEADERS, false, &encode_header_list(&h))
+}
+
+/// Mux frames of the server's output (unmasked WS frames).
+fn mux_types(out: &[Vec<u8>]) -> Vec<(u32, u8)> {
+    let mut v = Vec::new();
+    for o in out {
+        let (f, _) = grpcx_ws::decode_frame(o).unwrap();
+        let (sid, ty, _, _) = decode_mux_frame(&f.payload).unwrap();
+        v.push((sid, ty));
+    }
+    v
+}
+
+#[test]
+fn data_for_a_stream_that_never_opened_breaks_a_windowed_link() {
+    let (mut conn, _rt) = windowed();
+    assert!(
+        conn.pump(Some(&frame(1, MUX_DATA, false, &[0; 5])))
+            .is_err()
+    );
+}
+
+#[test]
+fn streams_and_calls_stay_within_the_cap() {
+    let (mut conn, _rt) = windowed();
+    let server = Server::new();
+    let mut rst = 0;
+    for i in 0..(MAX_CALLS as u32 + 100) {
+        let out = conn.pump(Some(&headers(2 * i + 1))).unwrap();
+        rst += mux_types(&out)
+            .iter()
+            .filter(|(_, t)| *t == MUX_RST)
+            .count();
+        if i % 7 == 0 {
+            conn.dispatch(&server).unwrap();
+        }
+    }
+    conn.dispatch(&server).unwrap();
+    assert_eq!(conn.open_streams(), MAX_CALLS);
+    assert_eq!(rst, 100);
+}
+
+#[test]
+fn frames_after_a_reset_create_no_stream() {
+    let (mut conn, _rt) = windowed();
+    conn.pump(Some(&headers(1))).unwrap();
+    conn.pump(Some(&frame(1, MUX_RST, false, &[]))).unwrap();
+    assert_eq!(conn.open_streams(), 0);
+    conn.pump(Some(&frame(1, MUX_DATA, false, &[0; 5])))
+        .unwrap();
+    conn.pump(Some(&frame(1, MUX_DATA, true, &[]))).unwrap();
+    assert_eq!(conn.open_streams(), 0);
+}

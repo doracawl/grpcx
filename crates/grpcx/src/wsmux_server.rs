@@ -6,8 +6,8 @@
 
 use super::{binary_frame, find_header_end};
 use crate::mux::{
-    MUX_DATA, MUX_PING, MUX_PONG, RecvStream, WS_MUX_WINDOW_PROTOCOL, decode_mux_frame,
-    dispatch_one_mux, encode_mux_frame, route_mux_frame,
+    MUX_DATA, MUX_HEADERS, MUX_PING, MUX_PONG, MUX_RST, MUX_TRAILERS, RecvStream,
+    WS_MUX_WINDOW_PROTOCOL, decode_mux_frame, dispatch_one_mux, encode_mux_frame, route_mux_frame,
 };
 use crate::stream::mux_calls::{INITIAL_BODY, MAX_CALLS, MuxCalls};
 use crate::{RpcError, Server, parse_request_headers};
@@ -34,6 +34,8 @@ pub struct WsMuxServerConn {
     liveness: crate::mux::LinkLiveness,
     calls: MuxCalls,
     cx: Option<crate::stream::ConnCtx>,
+    /// Highest stream id that opened (ids ascend).
+    max_opened: u32,
 }
 
 impl Drop for WsMuxServerConn {
@@ -62,6 +64,7 @@ impl Server {
             liveness,
             calls: MuxCalls::new(false),
             cx: None,
+            max_opened: 0,
         }
     }
 }
@@ -157,6 +160,9 @@ impl WsMuxServerConn {
         if let Some(r) = self.calls.route(sid, ty, end, payload) {
             return r;
         }
+        if !self.streams.contains_key(&sid) && !self.admit(sid, ty)? {
+            return Ok(());
+        }
         route_mux_frame(&mut self.streams, msg)?;
         if self.calls.windowed
             && ty == MUX_DATA
@@ -168,6 +174,35 @@ impl WsMuxServerConn {
             return Err(RpcError::Codec("mux: data beyond the granted window"));
         }
         Ok(())
+    }
+
+    /// Whether a frame for `sid`, which has no state, may create
+    /// some: only a HEADERS that opens a new id while fewer than
+    /// MAX_CALLS streams and calls are open. Frames for a stream
+    /// that ended are dropped; DATA or TRAILERS for an id that
+    /// never opened breaks a windowed link.
+    fn admit(&mut self, sid: u32, ty: u8) -> Result<bool, RpcError> {
+        match ty {
+            MUX_HEADERS if sid > self.max_opened => {
+                self.max_opened = sid;
+                if self.streams.len() + self.calls.len() >= MAX_CALLS {
+                    let rst = encode_mux_frame(sid, MUX_RST, false, &[]);
+                    self.out_queue.push(binary_frame(rst, None));
+                    return Ok(false);
+                }
+                Ok(true)
+            }
+            MUX_DATA | MUX_TRAILERS if sid > self.max_opened && self.calls.windowed => {
+                Err(RpcError::Codec("mux: data on a stream that never opened"))
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Open streams and calls (tests).
+    #[cfg(test)]
+    pub(crate) fn open_streams(&self) -> usize {
+        self.streams.len() + self.calls.len()
     }
 
     /// Queue every streaming call's outbound frames.
@@ -212,14 +247,7 @@ impl WsMuxServerConn {
                     None => continue,
                 };
             let st = self.streams.remove(&sid).expect("listed above");
-            if self.calls.len() >= MAX_CALLS {
-                shared.fail(RpcError::Transport("ws-mux: too many calls"));
-                self.out_queue.push(binary_frame(
-                    encode_mux_frame(sid, crate::mux::MUX_RST, false, &[]),
-                    None,
-                ));
-                continue;
-            }
+            // admit() keeps streams and calls together within MAX_CALLS
             self.calls.insert(sid, shared, false, st);
             started += 1;
         }
@@ -317,3 +345,7 @@ impl Server {
         self.listen_ws_mux_tls_until(addr, tls, &stop)
     }
 }
+
+#[cfg(test)]
+#[path = "wsmux_server_tests.rs"]
+mod tests;
