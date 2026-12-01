@@ -2,6 +2,7 @@
 //! HKDF-SHA256 with info `"grpcx-e2e/1 " || label || 0x00 || context`.
 
 use super::record::{RecordOpener, RecordSealer};
+use super::stream_ids::OpenedIds;
 use super::{E2eError, LABEL_PREFIX, zero};
 use crate::secret::Secret32;
 use crate::{Aead, ChaCha20Poly1305, Hash, Hkdf, Hmac, Sha256};
@@ -162,8 +163,8 @@ pub struct Session {
     exporter: Secret32,
     /// Highest stream id a sealer was handed out for.
     last_sealed: Option<u32>,
-    /// Highest stream id an opener was handed out for.
-    last_opened: Option<u32>,
+    /// Stream ids an opener was handed out for.
+    opened: OpenedIds,
 }
 
 /// The secrets a completed handshake hands on.
@@ -193,7 +194,7 @@ impl Session {
                 r2i: expand32(m, b"traffic r2i", &[]),
                 exporter: expand32(m, b"exporter", &[]),
                 last_sealed: None,
-                last_opened: None,
+                opened: OpenedIds::default(),
             },
             launch: LaunchTicket {
                 resume_id,
@@ -226,29 +227,54 @@ impl Session {
         }
     }
 
-    /// The sealer for records this end sends on `stream`. Stream ids
-    /// of one direction only increase, so each gets one sealer for the
-    /// session's life: a second would start the same key and counters
-    /// again and reuse nonces.
+    /// A new stream this end sends on: the next stream id after every
+    /// id already handed a sealer, and its sealer. Taking ids from
+    /// here keeps them increasing.
+    ///
+    /// # Errors
+    /// [`E2eError::Exhausted`] once id `u32::MAX` was handed out: this
+    /// direction has no ids left, and only a new handshake (or a
+    /// resume) gives fresh ones.
+    pub fn next_sealer(&mut self) -> Result<(u32, RecordSealer), E2eError> {
+        let id = match self.last_sealed {
+            None => 0,
+            Some(l) => l.checked_add(1).ok_or(E2eError::Exhausted)?,
+        };
+        Ok((id, self.sealer(id)?))
+    }
+
+    /// The sealer for records this end sends on `stream`, for a caller
+    /// whose transport assigns the ids. Stream ids of one direction
+    /// only increase, so the caller must ask for them in increasing
+    /// order under the same `&mut` borrow of the session (as QUIC opens
+    /// its own streams); each id gets one sealer for the session's
+    /// life: a second would start the same key and counters again and
+    /// reuse nonces.
     ///
     /// # Errors
     /// [`E2eError::StreamInUse`] when `stream` is not above every id a
     /// sealer was already handed out for.
     pub fn sealer(&mut self, stream: u32) -> Result<RecordSealer, E2eError> {
-        claim(&mut self.last_sealed, stream)?;
+        if self.last_sealed.is_some_and(|l| stream <= l) {
+            return Err(E2eError::StreamInUse);
+        }
+        self.last_sealed = Some(stream);
         Ok(RecordSealer::new(self.send_secret(), stream))
     }
 
-    /// The opener for records the peer sends on `stream`. Stream ids
-    /// of one direction only increase, so each gets one opener for the
+    /// The opener for records the peer sends on `stream`. The peer's
+    /// ids increase, but its streams may arrive out of order, so any
+    /// id not opened before is accepted within [`super::OPENER_WINDOW`]
+    /// ids of the highest one opened; each id gets one opener for the
     /// session's life: a second would accept the stream's records
     /// again.
     ///
     /// # Errors
-    /// [`E2eError::StreamInUse`] when `stream` is not above every id an
-    /// opener was already handed out for.
+    /// [`E2eError::StreamInUse`] when `stream` was opened before, or is
+    /// `OPENER_WINDOW` or more below the highest id opened (whether or
+    /// not it was opened).
     pub fn opener(&mut self, stream: u32) -> Result<RecordOpener, E2eError> {
-        claim(&mut self.last_opened, stream)?;
+        self.opened.claim(stream)?;
         Ok(RecordOpener::new(self.recv_secret(), stream))
     }
 
@@ -267,14 +293,4 @@ impl Session {
         self.export(b"confirmation code", &[], &mut b);
         (u64::from_be_bytes(b) % 1_000_000) as u32
     }
-}
-
-/// Take `stream` if it is above the highest id taken so far; keeping
-/// only that id makes the check constant-size for the session's life.
-fn claim(last: &mut Option<u32>, stream: u32) -> Result<(), E2eError> {
-    if last.is_some_and(|l| stream <= l) {
-        return Err(E2eError::StreamInUse);
-    }
-    *last = Some(stream);
-    Ok(())
 }

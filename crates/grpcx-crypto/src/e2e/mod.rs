@@ -27,6 +27,7 @@ mod proof;
 mod record;
 mod responder;
 mod schedule;
+mod stream_ids;
 mod webauthn;
 pub(crate) mod wire;
 
@@ -44,6 +45,7 @@ pub use responder::{
     Verified,
 };
 pub use schedule::{LaunchTicket, Role, Session};
+pub use stream_ids::OPENER_WINDOW;
 pub use webauthn::{RelyingParty, WebAuthnAssertion, WebAuthnError, verify_assertion};
 
 pub use crate::secret::Secret32;
@@ -104,13 +106,15 @@ pub enum E2eError {
     Replay,
     /// A record failed authentication.
     BadRecord,
-    /// The counter space is used up; start a new session.
+    /// The counter space, or a direction's stream ids, are used up;
+    /// start a new session.
     Exhausted,
     /// The stream has ended: its end-of-stream record was sealed or
     /// opened.
     Ended,
-    /// The stream id is not above every id already handed a sealer
-    /// (or an opener) in this direction: it was used before.
+    /// The stream id was used before in this direction: for a sealer,
+    /// it is not above every id already handed one; for an opener, it
+    /// was opened before or lies below the opener's window.
     StreamInUse,
     /// The randomness source or a primitive failed.
     Internal,

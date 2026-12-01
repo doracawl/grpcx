@@ -192,14 +192,27 @@ prev      = counter of the previous record on this stream and
 generation of a counter = counter >> 24
 ```
 
-- Stream ids of one direction only increase, as in HTTP/2: a session
-  hands out a sealer (and an opener) only for an id above every id it
-  already handed one out for, and refuses any other (`StreamInUse`).
-  A second sealer for a stream would start from `K_0` and counter 0
-  again and reuse nonces; a second opener would accept the stream's
-  records again, so a relay could replay a whole stream. The session
-  keeps only the highest id per direction, so its memory does not grow
-  with the number of streams.
+- Stream ids of one direction only increase, as in HTTP/2 and QUIC.
+  The sender gets each sealer once, for an id above every id it was
+  already handed one for (`Session::next_sealer` takes the next id;
+  `Session::sealer` takes an id the transport chose and refuses any
+  other with `StreamInUse`). A second sealer for a stream would start
+  from `K_0` and counter 0 again and reuse nonces.
+- Streams of concurrent calls can arrive out of order (over QUIC,
+  stream N+1's first record may come before stream N's), so the
+  receiver does as QUIC does: it keeps the highest id it opened and a
+  window of `OPENER_WINDOW` (1024) ids ending at it, with one bit per
+  id. An id above the highest, or in the window and not opened before,
+  gets an opener; an id opened before, or below the window's low edge,
+  is refused (`StreamInUse`). Once the window slides past an id, that
+  id never becomes usable again, opened or not. A second opener would
+  accept the stream's records again, so a relay could replay a whole
+  stream. The session's memory does not grow with the number of
+  streams.
+- The ids of a direction run out after id `2^32 - 1` (`u32::MAX`):
+  `next_sealer` then fails with `Exhausted`, and only a new handshake
+  (or a resume, which derives fresh traffic keys) gives the direction
+  fresh ids.
 - The sender's counter starts at 0 and only increases. After 2^24
   records under one key, or one hour after the key sealed its first
   record, it moves to the first counter of the next generation and

@@ -68,8 +68,8 @@ fn empty_and_large_records_round_trip() {
         &mut no_tamper,
     )
     .unwrap();
-    let mut s = i.session.sealer(u32::MAX).unwrap();
-    let mut o = r.session.opener(u32::MAX).unwrap();
+    let (id, mut s) = i.session.next_sealer().unwrap();
+    let mut o = r.session.opener(id).unwrap();
     let big = vec![0xab; 1 << 20];
     for p in [&[][..], &big[..]] {
         let mut rec = Vec::new();

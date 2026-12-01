@@ -209,3 +209,20 @@ pub fn exchange(i: &mut InitiatorDone, r: &mut ResponderDone) {
         assert_eq!(o.open(&mut rec).unwrap(), b"from the host");
     }
 }
+
+/// A completed full handshake for the record tests.
+pub fn session() -> (InitiatorDone, ResponderDone) {
+    let rcfg = responder_config(None);
+    let table = Table::default();
+    let dev = DeviceSigner::new();
+    table.add_device(b"d", dev.public, ProofForm::Signature);
+    let id = identity_of(&rcfg);
+    run(
+        &rcfg,
+        &table,
+        full(b"d", id),
+        &|c| dev.raw(c),
+        &mut no_tamper,
+    )
+    .unwrap()
+}

@@ -118,23 +118,6 @@ fn tampered_pairing_and_resume_handshakes_never_complete() {
     every_byte_refused("resume", &fresh, &table, &|| resume(&i.launch, id), &prove);
 }
 
-/// A completed full handshake for the record tests.
-fn session() -> (InitiatorDone, ResponderDone) {
-    let rcfg = responder_config(None);
-    let table = Table::default();
-    let dev = DeviceSigner::new();
-    table.add_device(b"d", dev.public, ProofForm::Signature);
-    let id = identity_of(&rcfg);
-    run(
-        &rcfg,
-        &table,
-        full(b"d", id),
-        &|c| dev.raw(c),
-        &mut no_tamper,
-    )
-    .unwrap()
-}
-
 /// A sealer and an opener for the next unused stream id, from the
 /// initiator to the responder.
 fn next_stream(
@@ -307,38 +290,4 @@ fn the_end_record_proves_nothing_was_cut_off() {
         assert!(o.open(&mut bad).is_err(), "end byte {pos}");
         assert!(!o.is_ended());
     }
-}
-
-#[test]
-fn stream_ids_only_increase_per_direction() {
-    let (mut i, mut r) = session();
-    assert!(i.session.sealer(9).is_ok());
-    assert_eq!(i.session.sealer(9).err(), Some(E2eError::StreamInUse));
-    assert_eq!(i.session.sealer(3).err(), Some(E2eError::StreamInUse));
-    assert!(i.session.sealer(10).is_ok());
-    // the other end, and the other direction, count apart
-    assert!(r.session.sealer(9).is_ok());
-    assert!(i.session.opener(9).is_ok());
-    assert!(i.session.sealer(u32::MAX).is_ok());
-    assert_eq!(
-        i.session.sealer(u32::MAX).err(),
-        Some(E2eError::StreamInUse)
-    );
-}
-
-#[test]
-fn a_replayed_stream_is_refused_a_second_opener() {
-    let (mut i, mut r) = session();
-    let mut s = i.session.sealer(4).unwrap();
-    let mut o = r.session.opener(4).unwrap();
-    let mut rec = Vec::new();
-    s.seal(b"run this", &mut rec).unwrap();
-    assert_eq!(o.open(&mut rec.clone()).unwrap(), b"run this");
-    // the relay sends the whole stream again: no opener accepts it
-    assert_eq!(r.session.opener(4).err(), Some(E2eError::StreamInUse));
-    assert_eq!(r.session.opener(2).err(), Some(E2eError::StreamInUse));
-    assert_eq!(o.open(&mut rec.clone()), Err(E2eError::Replay));
-    // a later stream id still gets an opener, which the record does not fit
-    let mut later = r.session.opener(5).unwrap();
-    assert_eq!(later.open(&mut rec), Err(E2eError::BadRecord));
 }
