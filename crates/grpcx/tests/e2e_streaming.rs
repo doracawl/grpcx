@@ -255,14 +255,18 @@ fn plain_call_collects_within_a_cap() {
     }
 }
 
-/// A raw ws-mux client that opens `calls` Flood calls on a
-/// windowed link and then never reads.
-fn stuck_peer(addr: &str, calls: u32) -> std::net::TcpStream {
+/// A raw ws-mux client that opens `calls` Flood calls (on a
+/// windowed link when `windowed`) and then never reads.
+fn stuck_peer(addr: &str, calls: u32, windowed: bool) -> std::net::TcpStream {
     use std::io::{Read, Write};
     let mut s = std::net::TcpStream::connect(addr).unwrap();
     let hs = grpcx_ws::Handshake {
         request_key: "dGhlIHNhbXBsZSBub25jZQ==".into(),
-        subprotocols: vec![grpcx::WS_MUX_WINDOW_PROTOCOL.into()],
+        subprotocols: if windowed {
+            vec![grpcx::WS_MUX_WINDOW_PROTOCOL.into()]
+        } else {
+            Vec::new()
+        },
         ..grpcx_ws::Handshake::default()
     };
     let req = grpcx_ws::perform_client_handshake_request(addr, "/grpcx-ws-mux", &hs);
@@ -312,7 +316,7 @@ fn stuck_peer(addr: &str, calls: u32) -> std::net::TcpStream {
 fn stuck_peers_do_not_stall_the_server() {
     let f = Fixture::start(Kind::WsMux);
     let ch = f.connect(None);
-    let stuck: Vec<_> = (0..12).map(|_| stuck_peer(&f.addr, 32)).collect();
+    let stuck: Vec<_> = (0..12).map(|_| stuck_peer(&f.addr, 32, true)).collect();
     // let the server fill their sockets
     settle(Duration::from_millis(500), Duration::from_secs(20), || {
         f.state.flood_sent.load(Ordering::Relaxed)
@@ -323,5 +327,34 @@ fn stuck_peers_do_not_stall_the_server() {
     }
     let took = t0.elapsed();
     assert!(took < Duration::from_secs(1), "20 echoes took {took:?}");
+    drop(stuck);
+}
+
+/// On a link without windows a call's sends are not held back by
+/// credit, only by the socket: a peer that stops reading leaves
+/// the server with a bounded backlog, the handler stops sending,
+/// and the connection parks instead of turning over.
+#[test]
+fn unwindowed_stuck_peer_parks_its_connection() {
+    let f = Fixture::start(Kind::WsMux);
+    let _warm = f.connect(None);
+    let stuck = stuck_peer(&f.addr, 1, false);
+    // 1 KiB messages: 64 Ki of them is 64 MiB, far past the
+    // socket buffers and the server's backlog limit
+    let cap = 64 * 1024;
+    let sent = || {
+        let n = f.state.flood_sent.load(Ordering::Relaxed);
+        assert!(
+            n < cap,
+            "the handler sent {n} messages to a peer that reads none"
+        );
+        n
+    };
+    settle(Duration::from_millis(500), Duration::from_secs(20), sent);
+    let w0 = f.server.connection_wakeups();
+    std::thread::sleep(Duration::from_secs(1));
+    let wakes = f.server.connection_wakeups() - w0;
+    assert!(wakes <= 5, "{wakes} connection wakeups in 1 s while parked");
+    sent();
     drop(stuck);
 }

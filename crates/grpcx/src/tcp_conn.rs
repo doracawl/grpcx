@@ -1,0 +1,129 @@
+// One accepted TCP connection's serve task: rounds of flush,
+// read, dispatch and produce, then a park until the socket, a
+// streaming call or a deadline of its own wakes it.
+
+use super::super::DatagramTransport;
+use super::TcpServeConn;
+use crate::RpcError;
+use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::time::Duration;
+use grpcx_io::Interest;
+use grpcx_rt::Notify;
+
+/// What every connection task gets from the accept loop.
+pub(super) struct TaskCtx {
+    pub(super) stop: Arc<AtomicBool>,
+    pub(super) wake: Arc<Notify>,
+    pub(super) wakeups: Arc<AtomicU64>,
+    #[cfg(feature = "transport-ws-mux")]
+    pub(super) rt: grpcx_rt::RtHandle,
+}
+
+/// Bytes a connection may have queued for a socket that does
+/// not take them before it stops reading and producing: a peer
+/// that stops reading then holds back only its own connection.
+const SEND_HIGH: usize = 1 << 20;
+
+/// One connection's serve task: drain → pump → dispatch →
+/// flush, then park (see the module notes). Writes never wait:
+/// what the socket refuses stays queued, and the task parks for
+/// room while it has a backlog. Peer errors end the task — a
+/// client hanging up is lifecycle, not failure — and a poisoned
+/// connection does not take the server down.
+pub(super) async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
+    mut t: T,
+    mut conn: C,
+    fd: grpcx_io::RawFd,
+    server: crate::Server,
+    task: TaskCtx,
+) {
+    #[cfg(feature = "transport-ws-mux")]
+    conn.attach(crate::stream::ConnCtx {
+        rt: task.rt.clone(),
+        wake: Arc::clone(&task.wake),
+    });
+    // Passive idle GC: reap once neither inbound bytes nor a
+    // served call land within max_connection_idle; checked after
+    // the drain, so queued bytes and handler time never count.
+    let max_idle = server.max_connection_idle();
+    let mut last_active = std::time::Instant::now();
+    while !task.stop.load(Ordering::Relaxed) {
+        let Ok(round) = serve_round(&mut t, &mut conn, &server, &mut last_active) else {
+            return;
+        };
+        let mut wait = conn.next_wait();
+        if let Some(budget) = max_idle {
+            let Some(left) = budget.checked_sub(last_active.elapsed()) else {
+                return; // reaped — task exits, conn drops
+            };
+            wait = Some(wait.map_or(left, |w| w.min(left)));
+        }
+        if round.progressed {
+            grpcx_rt::yield_now().await;
+            continue;
+        }
+        let interest = match round.backlog {
+            0 => Interest::READABLE,
+            n if n >= SEND_HIGH => Interest::WRITABLE,
+            _ => Interest::READABLE.add(Interest::WRITABLE),
+        };
+        let either = grpcx_rt::race(grpcx_rt::ready(fd, interest), task.wake.notified());
+        match wait {
+            Some(d) => {
+                let _ = grpcx_rt::timeout(d.max(Duration::from_millis(1)), either).await;
+            }
+            None => {
+                either.await;
+            }
+        }
+        task.wakeups.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+struct Round {
+    progressed: bool,
+    /// Bytes still queued for the socket.
+    backlog: usize,
+}
+
+/// Flush, read, dispatch and produce as far as the send backlog
+/// allows.
+fn serve_round<C: TcpServeConn, T: DatagramTransport>(
+    t: &mut T,
+    conn: &mut C,
+    server: &crate::Server,
+    last_active: &mut std::time::Instant,
+) -> Result<Round, RpcError> {
+    let before = t.flush()?;
+    let mut backlog = before;
+    let mut progressed = false;
+    while backlog < SEND_HIGH {
+        let Some(chunk) = t.recv()? else { break };
+        progressed = true;
+        *last_active = std::time::Instant::now();
+        for out in conn.pump(Some(&chunk))? {
+            t.send_queued(&out)?;
+        }
+        backlog = t.flush()?;
+    }
+    if backlog < SEND_HIGH && conn.dispatch(server)? > 0 {
+        progressed = true;
+        *last_active = std::time::Instant::now();
+    }
+    // a full backlog stops production too: a call's frames would
+    // otherwise pile up behind a peer that does not read
+    if backlog < SEND_HIGH {
+        for out in conn.pump(None)? {
+            progressed = true;
+            t.send_queued(&out)?;
+        }
+        backlog = t.flush()?;
+    }
+    // bytes leaving the backlog are progress too
+    progressed |= backlog < before;
+    Ok(Round {
+        progressed,
+        backlog,
+    })
+}

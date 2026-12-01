@@ -20,10 +20,15 @@ use crate::RpcError;
 use crate::live_tasks::LiveTasks;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(test)]
+use core::sync::atomic::AtomicU64;
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
-use grpcx_io::Interest;
 use grpcx_rt::Notify;
+use tcp_conn::{TaskCtx, drive_tcp_conn};
+
+#[path = "tcp_conn.rs"]
+mod tcp_conn;
 
 /// What the accept loop needs from one server-side
 /// connection: bytes in/out + request dispatch.
@@ -54,109 +59,6 @@ pub(crate) fn serve_tcp_until<C: TcpServeConn + Send + 'static>(
     serve_tcp_until_with(server, addr, stop, accept, TcpTransport::from_stream)
 }
 
-/// Bytes a connection may have queued for a socket that does
-/// not take them before it stops reading and producing: a peer
-/// that stops reading then holds back only its own connection.
-const SEND_HIGH: usize = 1 << 20;
-
-/// One connection's serve task: drain → pump → dispatch →
-/// flush, then park (see the module notes). Writes never wait:
-/// what the socket refuses stays queued, and the task parks for
-/// room while it has a backlog. Peer errors end the task — a
-/// client hanging up is lifecycle, not failure — and a poisoned
-/// connection does not take the server down.
-async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
-    mut t: T,
-    mut conn: C,
-    fd: grpcx_io::RawFd,
-    server: crate::Server,
-    task: TaskCtx,
-) {
-    #[cfg(feature = "transport-ws-mux")]
-    conn.attach(crate::stream::ConnCtx {
-        rt: task.rt.clone(),
-        wake: Arc::clone(&task.wake),
-    });
-    // Passive idle GC: reap once neither inbound bytes nor a
-    // served call land within max_connection_idle; checked after
-    // the drain, so queued bytes and handler time never count.
-    let max_idle = server.max_connection_idle();
-    let mut last_active = std::time::Instant::now();
-    while !task.stop.load(Ordering::Relaxed) {
-        let Ok(round) = serve_round(&mut t, &mut conn, &server, &mut last_active) else {
-            return;
-        };
-        let mut wait = conn.next_wait();
-        if let Some(budget) = max_idle {
-            let Some(left) = budget.checked_sub(last_active.elapsed()) else {
-                return; // reaped — task exits, conn drops
-            };
-            wait = Some(wait.map_or(left, |w| w.min(left)));
-        }
-        if round.progressed {
-            grpcx_rt::yield_now().await;
-            continue;
-        }
-        let interest = match round.backlog {
-            0 => Interest::READABLE,
-            n if n >= SEND_HIGH => Interest::WRITABLE,
-            _ => Interest::READABLE.add(Interest::WRITABLE),
-        };
-        let either = grpcx_rt::race(grpcx_rt::ready(fd, interest), task.wake.notified());
-        match wait {
-            Some(d) => {
-                let _ = grpcx_rt::timeout(d.max(Duration::from_millis(1)), either).await;
-            }
-            None => {
-                either.await;
-            }
-        }
-        task.wakeups.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-struct Round {
-    progressed: bool,
-    /// Bytes still queued for the socket.
-    backlog: usize,
-}
-
-/// Flush, read and dispatch as far as the send backlog allows.
-fn serve_round<C: TcpServeConn, T: DatagramTransport>(
-    t: &mut T,
-    conn: &mut C,
-    server: &crate::Server,
-    last_active: &mut std::time::Instant,
-) -> Result<Round, RpcError> {
-    let before = t.flush()?;
-    let mut backlog = before;
-    let mut progressed = false;
-    while backlog < SEND_HIGH {
-        let Some(chunk) = t.recv()? else { break };
-        progressed = true;
-        *last_active = std::time::Instant::now();
-        for out in conn.pump(Some(&chunk))? {
-            t.send_queued(&out)?;
-        }
-        backlog = t.flush()?;
-    }
-    if backlog < SEND_HIGH && conn.dispatch(server)? > 0 {
-        progressed = true;
-        *last_active = std::time::Instant::now();
-    }
-    for out in conn.pump(None)? {
-        progressed = true;
-        t.send_queued(&out)?;
-    }
-    backlog = t.flush()?;
-    // bytes leaving the backlog are progress too
-    progressed |= backlog < before;
-    Ok(Round {
-        progressed,
-        backlog,
-    })
-}
-
 /// Longest the listener parks with no connection attempt: it
 /// bounds only how soon a stop flag is seen (the flag cannot wake
 /// it), so an idle listener wakes ten times a second.
@@ -165,15 +67,6 @@ const LISTEN_PARK: Duration = Duration::from_millis(100);
 /// Listener parks, all serve loops (tests).
 #[cfg(test)]
 pub(crate) static LISTEN_PARKS: AtomicU64 = AtomicU64::new(0);
-
-/// What every connection task gets from the accept loop.
-struct TaskCtx {
-    stop: Arc<AtomicBool>,
-    wake: Arc<Notify>,
-    wakeups: Arc<AtomicU64>,
-    #[cfg(feature = "transport-ws-mux")]
-    rt: grpcx_rt::RtHandle,
-}
 
 /// Bind a TCP listener and serve until `stop` flips. `wrap`
 /// builds the per-connection transport from the accepted stream
