@@ -208,7 +208,11 @@ generation of a counter = counter >> 24
   id never becomes usable again, opened or not. A second opener would
   accept the stream's records again, so a relay could replay a whole
   stream. The session's memory does not grow with the number of
-  streams.
+  streams. An id is taken when its opener is made, before any record
+  on it is authenticated, so a relay that forges a frame with a large
+  stream id can slide the window past streams still being set up; that
+  only stops those streams, which a relay can do anyway by dropping
+  their packets.
 - The ids of a direction run out after id `2^32 - 1` (`u32::MAX`):
   `next_sealer` then fails with `Exhausted`, and only a new handshake
   (or a resume, which derives fresh traffic keys) gives the direction
