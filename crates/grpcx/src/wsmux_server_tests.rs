@@ -3,12 +3,13 @@
 
 use super::super::{binary_frame, derive_ws_entropy};
 use super::WsMuxServerConn;
+use super::bodies::MAX_WAITING_BODY;
 use crate::mux::{
     MUX_DATA, MUX_HEADERS, MUX_RST, WS_MUX_WINDOW_PROTOCOL, decode_mux_frame, encode_header_list,
     encode_mux_frame,
 };
 use crate::stream::ConnCtx;
-use crate::stream::batch::BATCH_CAP;
+use crate::stream::call::MAX_MESSAGE;
 use crate::stream::mux_calls::{LINK_BUDGET, MAX_CALLS};
 use crate::{Metadata, Server, encode_request_headers};
 use alloc::string::ToString;
@@ -173,7 +174,7 @@ fn an_unwindowed_plain_body_is_capped() {
     for _ in 0..80 {
         let out = conn.pump(Some(&frame(1, MUX_DATA, false, &chunk))).unwrap();
         answer.extend(out);
-        assert!(conn.held_bodies() <= BATCH_CAP);
+        assert!(conn.held_bodies() <= MAX_WAITING_BODY);
     }
     let (f, _) = grpcx_ws::decode_frame(&answer[0]).unwrap();
     let (sid, ty, end, payload) = decode_mux_frame(&f.payload).unwrap();
@@ -186,6 +187,31 @@ fn an_unwindowed_plain_body_is_capped() {
         "{meta:?}"
     );
     assert_eq!(conn.open_streams(), 0);
+}
+
+/// One request message of exactly the largest size, with its
+/// prefix, waits whole for its END on a link without windows, as a
+/// plain call on a windowed link collects it.
+#[test]
+fn an_unwindowed_body_holds_one_largest_message() {
+    let mut conn = unwindowed();
+    conn.pump(Some(&headers(1))).unwrap();
+    let mut body = alloc::vec![0u8];
+    body.extend_from_slice(&(MAX_MESSAGE as u32).to_be_bytes());
+    body.resize(5 + MAX_MESSAGE, 0);
+    let chunks: Vec<&[u8]> = body.chunks(64 * 1024).collect();
+    for (i, c) in chunks.iter().enumerate() {
+        let out = conn
+            .pump(Some(&frame(1, MUX_DATA, i + 1 == chunks.len(), c)))
+            .unwrap();
+        assert!(
+            out.is_empty(),
+            "answered before its END: {:?}",
+            mux_types(&out)
+        );
+    }
+    assert_eq!(conn.open_streams(), 1);
+    assert_eq!(conn.held_bodies(), 5 + MAX_MESSAGE);
 }
 
 /// The close frame among the server's output, as its code.
@@ -211,7 +237,12 @@ fn an_oversized_ws_frame_closes_the_link() {
     head.extend_from_slice(&[1, 2, 3, 4]);
     let out = conn.pump(Some(&head)).unwrap();
     assert_eq!(close_code(&out), Some(1009));
-    assert!(conn.pump(None).is_err());
+    // after the Close the peer's bytes are dropped and nothing
+    // more is sent or dispatched
+    assert!(conn.closing());
+    assert!(conn.pump(Some(&[0u8; 4096])).unwrap().is_empty());
+    assert_eq!(conn.dispatch(&Server::new()).unwrap(), 0);
+    assert!(conn.pump(None).unwrap().is_empty());
 }
 
 /// Continuation frames that together pass the limit close the link
@@ -251,4 +282,20 @@ fn an_oversized_fragmented_message_closes_the_link() {
 fn headers_on_stream_zero_break_the_link() {
     let mut conn = unwindowed();
     assert!(conn.pump(Some(&headers(0))).is_err());
+}
+
+/// With liveness on, a connection still waiting for its upgrade
+/// sends no probe, so it parks until the death check, not for 0.
+#[test]
+fn an_unready_link_waits_for_its_death_check() {
+    use crate::transport_common::TcpServeConn;
+    use core::time::Duration;
+    let mut conn = Server::new().accept_ws_mux();
+    conn.set_link_liveness(Duration::from_millis(10), Duration::from_secs(10));
+    conn.pump(None).unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    conn.pump(None).unwrap();
+    assert!(!conn.is_ready());
+    let wait = TcpServeConn::next_wait(&conn).unwrap();
+    assert!(wait > Duration::from_secs(5), "parks for {wait:?}");
 }

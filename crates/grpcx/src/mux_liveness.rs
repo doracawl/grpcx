@@ -83,13 +83,15 @@ impl LinkLiveness {
     }
 
     /// Time until the next check has something to do (a probe or
-    /// the death verdict); `None` when both are off.
+    /// the death verdict); `None` when both are off. Before the link
+    /// is `ready` no probe goes out (see `check`), so only the death
+    /// verdict counts.
     #[cfg(feature = "transport-ws-mux")]
-    pub(crate) fn next_wait(&self) -> Option<core::time::Duration> {
+    pub(crate) fn next_wait(&self, ready: bool) -> Option<core::time::Duration> {
         let anchor = self.last_inbound.or(self.started)?;
         let probe = self.last_ping.map_or(anchor, |p| p.max(anchor));
         let due = [
-            probe.checked_add(self.keepalive),
+            probe.checked_add(self.keepalive).filter(|_| ready),
             anchor.checked_add(self.idle_timeout),
         ];
         let at = due.into_iter().flatten().min()?;

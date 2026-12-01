@@ -187,6 +187,11 @@ impl DatagramTransport for TcpTransport {
         Ok(self.out.len() - self.out_pos)
     }
 
+    fn shutdown_write(&mut self) {
+        // a peer already gone has nothing left to tell
+        let _ = self.stream.shutdown(std::net::Shutdown::Write);
+    }
+
     fn recv(&mut self) -> Result<Option<Vec<u8>>, RpcError> {
         use std::io::Read;
         match self.stream.read(&mut self.buf[..]) {

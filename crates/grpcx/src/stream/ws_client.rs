@@ -114,7 +114,7 @@ async fn drive<T: DatagramTransport>(
                 Interest::READABLE
             };
             let either = grpcx_rt::race(grpcx_rt::ready(fd, interest), link.wake.notified());
-            match ws.liveness.next_wait() {
+            match ws.liveness.next_wait(ws.open) {
                 Some(d) => {
                     let _ = grpcx_rt::timeout(d.max(core::time::Duration::from_millis(1)), either)
                         .await;

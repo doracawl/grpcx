@@ -16,7 +16,8 @@ use grpcx_ws::{Handshake, Reassembler};
 enum WsServerState {
     AwaitUpgrade,
     Open,
-    /// A Close went out; the next pump ends the link.
+    /// A Close was queued: nothing more goes out, and the peer's
+    /// bytes are read and dropped until the link ends.
     Closing,
 }
 
@@ -92,7 +93,7 @@ impl WsMuxServerConn {
     /// byte chunks.
     pub fn pump(&mut self, incoming: Option<&[u8]>) -> Result<Vec<Vec<u8>>, RpcError> {
         if matches!(self.state, WsServerState::Closing) {
-            return Err(RpcError::Transport("ws: message too big"));
+            return Ok(Vec::new());
         }
         if let Some(bytes) = incoming
             && !bytes.is_empty()
@@ -128,6 +129,10 @@ impl WsMuxServerConn {
 
         if matches!(self.state, WsServerState::Open) {
             self.drain()?;
+            if matches!(self.state, WsServerState::Closing) {
+                // the Close is the last frame
+                return Ok(core::mem::take(&mut self.out_queue));
+            }
         }
         self.flush_calls();
         if self.liveness.check(self.is_ready(), "ws-mux: link dead")? {
@@ -204,6 +209,9 @@ impl WsMuxServerConn {
     /// Returns the number of RPCs dispatched or started, plus
     /// one when streaming calls moved data.
     pub fn dispatch(&mut self, server: &Server) -> Result<usize, RpcError> {
+        if matches!(self.state, WsServerState::Closing) {
+            return Ok(0);
+        }
         let mut dispatched = self.start_calls(server);
         let ready: Vec<u32> = self
             .streams

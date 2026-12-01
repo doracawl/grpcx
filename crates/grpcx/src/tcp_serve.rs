@@ -54,6 +54,13 @@ pub(crate) trait TcpServeConn {
     fn tick(&mut self) -> Result<(), RpcError> {
         Ok(())
     }
+
+    /// The connection sent its last bytes (a WebSocket Close): once
+    /// they are written the serve loop half-closes the socket and
+    /// reads until the peer closes too, or for a short time.
+    fn closing(&self) -> bool {
+        false
+    }
 }
 
 /// [`serve_tcp_until_with`] over a bare [`TcpTransport`]

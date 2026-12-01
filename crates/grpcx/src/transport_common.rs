@@ -90,6 +90,11 @@ pub trait DatagramTransport {
     fn flush(&mut self) -> Result<usize, RpcError> {
         Ok(0)
     }
+
+    /// Send nothing more: the peer reads an end of stream after the
+    /// bytes already written, while reading goes on. Default: nothing
+    /// (a transport without a half-close).
+    fn shutdown_write(&mut self) {}
 }
 
 // ============================================================

@@ -65,6 +65,13 @@ impl WsMuxServerConn {
         self.out_queue.push(wire);
         self.in_buf = Vec::new();
         self.state = WsServerState::Closing;
+        self.calls
+            .fail_all(RpcError::Transport("ws-mux: message too big"));
+    }
+
+    /// A Close went out: the link only reads until it ends.
+    pub(super) fn closing(&self) -> bool {
+        matches!(self.state, WsServerState::Closing)
     }
 
     fn on_mux(&mut self, msg: &[u8]) -> Result<(), RpcError> {

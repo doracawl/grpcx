@@ -12,6 +12,12 @@ use alloc::collections::BTreeMap;
 use alloc::string::ToString;
 use core::sync::atomic::Ordering;
 
+/// Largest request body one stream holds while it waits: what a
+/// plain call collects on a windowed link, plus one message's 5-byte
+/// gRPC prefix, so a single message of the largest size fits as it
+/// does there.
+pub(super) const MAX_WAITING_BODY: usize = BATCH_CAP + 5;
+
 impl WsMuxServerConn {
     pub(super) fn body_len(&self, sid: u32) -> usize {
         self.streams.get(&sid).map_or(0, |st| st.body.len())
@@ -19,9 +25,9 @@ impl WsMuxServerConn {
 
     /// On a link without windows, request bodies held before their
     /// call starts or dispatches count into the link budget, and
-    /// one body holds at most what a plain call may collect (a
-    /// plain call's whole body waits here until its END; a
-    /// streaming call's only until the next dispatch); a stream
+    /// one body holds at most MAX_WAITING_BODY (a plain call's
+    /// whole body waits here until its END; a streaming call's
+    /// only until the next dispatch); a stream
     /// whose body would pass either is answered RESOURCE_EXHAUSTED
     /// and dropped.
     pub(super) fn charge_body(&mut self, sid: u32, before: usize) {
@@ -32,7 +38,7 @@ impl WsMuxServerConn {
             return;
         }
         let grown = now - before;
-        if now <= BATCH_CAP && budget.load(Ordering::Relaxed) + grown <= LINK_BUDGET {
+        if now <= MAX_WAITING_BODY && budget.load(Ordering::Relaxed) + grown <= LINK_BUDGET {
             budget.fetch_add(grown, Ordering::Relaxed);
             return;
         }

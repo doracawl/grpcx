@@ -169,6 +169,10 @@ impl DatagramTransport for TlsTransport {
         self.tcp.flush()
     }
 
+    fn shutdown_write(&mut self) {
+        self.tcp.shutdown_write();
+    }
+
     fn recv(&mut self) -> Result<Option<Vec<u8>>, RpcError> {
         if self.handshaking() {
             self.advance()?;

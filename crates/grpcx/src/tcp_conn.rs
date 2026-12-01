@@ -23,8 +23,16 @@ pub(super) struct TaskCtx {
 /// Bytes a connection may have queued for a socket that does
 /// not take them before it stops reading and producing: a peer
 /// that stops reading then holds back only its own connection.
-/// A round produces at most what is left below it.
+/// A round hands a ws-mux connection's streaming calls at most
+/// what is left below it; other output (a plain call's answer,
+/// h2c and tcp-mux frames) is queued whole, and the connection
+/// then waits until the backlog is below it again.
 const SEND_HIGH: usize = 1 << 20;
+
+/// Longest a closing connection keeps reading after its last bytes
+/// went out, so the peer's unread data does not turn the close into
+/// a reset that could cut those bytes off.
+const CLOSE_LINGER: Duration = Duration::from_secs(1);
 
 /// Bytes one round reads before it dispatches, so a streaming
 /// call's first request bytes wait in the connection for about
@@ -57,14 +65,30 @@ pub(super) async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
     let mut last_active = std::time::Instant::now();
     // since when a full backlog has not shrunk
     let mut stalled: Option<std::time::Instant> = None;
+    // the backlog a round left: what the socket takes while the
+    // task is parked counts as progress of the next round
+    let mut prev_backlog = 0;
+    let mut closed_at: Option<std::time::Instant> = None;
     while !task.stop.load(Ordering::Relaxed) {
-        let Ok(round) = serve_round(&mut t, &mut conn, &server, &mut last_active) else {
+        let Ok(round) = serve_round(&mut t, &mut conn, &server, &mut last_active, prev_backlog)
+        else {
             return;
         };
+        prev_backlog = round.backlog;
         let mut wait = conn.next_wait();
         if let Some(budget) = max_idle {
             let Some(left) = budget.checked_sub(last_active.elapsed()) else {
                 return; // reaped — task exits, conn drops
+            };
+            wait = Some(wait.map_or(left, |w| w.min(left)));
+        }
+        if conn.closing() && round.backlog == 0 {
+            let since = *closed_at.get_or_insert_with(|| {
+                t.shutdown_write();
+                std::time::Instant::now()
+            });
+            let Some(left) = CLOSE_LINGER.checked_sub(since.elapsed()) else {
+                return;
             };
             wait = Some(wait.map_or(left, |w| w.min(left)));
         }
@@ -103,7 +127,8 @@ struct Round {
     progressed: bool,
     /// Bytes still queued for the socket.
     backlog: usize,
-    /// The backlog is below the limit, or shrank this round.
+    /// The backlog is below the limit, or smaller than the
+    /// previous round left it.
     drained: bool,
 }
 
@@ -114,6 +139,7 @@ fn serve_round<C: TcpServeConn, T: DatagramTransport>(
     conn: &mut C,
     server: &crate::Server,
     last_active: &mut std::time::Instant,
+    prev_backlog: usize,
 ) -> Result<Round, RpcError> {
     let before = t.flush()?;
     let mut backlog = before;
@@ -154,6 +180,6 @@ fn serve_round<C: TcpServeConn, T: DatagramTransport>(
     Ok(Round {
         progressed,
         backlog,
-        drained: backlog < SEND_HIGH || backlog < before,
+        drained: backlog < SEND_HIGH || backlog < prev_backlog,
     })
 }
