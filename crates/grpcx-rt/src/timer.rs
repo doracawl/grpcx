@@ -11,10 +11,12 @@
 //!
 //! This module is tick-agnostic: it knows nothing of wall-clock time.
 //! The executor maps a monotonic `Instant` to ticks (1 tick = 1 ms) and
-//! drives [`Wheel::advance`]. Timer cancellation is implicit — a dropped
-//! waiter leaves a dead entry that fires harmlessly later (a spurious
-//! wake of an already-finished task is a no-op); explicit removal is a
-//! deferred optimization, not needed for correctness.
+//! drives [`Wheel::advance`]. A dropped waiter leaves its entry behind;
+//! inserts sweep such dead entries out once as many inserts happened
+//! since the last sweep as entries survived it (at least
+//! [`SWEEP_MIN`]), so a loop that re-arms a long timeout on every pass
+//! keeps a bounded wheel instead of one entry per pass until the
+//! deadlines come.
 
 use alloc::vec::Vec;
 use core::sync::atomic::AtomicBool;
@@ -24,6 +26,8 @@ const SLOTS: u64 = 64;
 const LEVELS: usize = 6;
 const SLOT_BITS: u32 = 6; // log2(SLOTS)
 const SLOT_MASK: u64 = SLOTS - 1;
+/// Fewest inserts between two sweeps.
+const SWEEP_MIN: usize = 1024;
 
 /// Ticks spanned by one slot at `level` (`64^level`).
 const fn slot_range(level: usize) -> u64 {
@@ -81,6 +85,10 @@ pub(crate) struct Wheel {
     /// Ticks fully processed; timers with `when <= elapsed` have fired.
     elapsed: u64,
     levels: [Level; LEVELS],
+    /// Entries scheduled (dead ones included).
+    len: usize,
+    /// Inserts left before the next sweep.
+    until_sweep: usize,
 }
 
 impl Wheel {
@@ -88,7 +96,33 @@ impl Wheel {
         Self {
             elapsed: 0,
             levels: core::array::from_fn(|_| Level::new()),
+            len: 0,
+            until_sweep: SWEEP_MIN,
         }
+    }
+
+    /// Entries scheduled, dead ones included.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Drop the entries whose waiter is gone: only the wheel still
+    /// holds their `done` flag.
+    fn sweep(&mut self) {
+        let mut len = 0;
+        for lv in &mut self.levels {
+            for (i, slot) in lv.slots.iter_mut().enumerate() {
+                slot.retain(|e| alloc::sync::Arc::strong_count(&e.done) > 1);
+                if slot.is_empty() {
+                    *slot = Vec::new();
+                    lv.occupied &= !(1 << i);
+                }
+                len += slot.len();
+            }
+        }
+        self.len = len;
+        self.until_sweep = len.max(SWEEP_MIN);
     }
 
     /// Current cursor in ticks.
@@ -99,6 +133,15 @@ impl Wheel {
 
     /// Schedule `entry` to fire at `entry.when` ticks.
     pub(crate) fn insert(&mut self, entry: Entry) {
+        self.until_sweep -= 1;
+        if self.until_sweep == 0 {
+            self.sweep();
+        }
+        self.len += 1;
+        self.place(entry);
+    }
+
+    fn place(&mut self, entry: Entry) {
         let when = entry.when.max(self.elapsed);
         let level = level_for(self.elapsed, when);
         let slot = ((when >> (SLOT_BITS * level as u32)) & SLOT_MASK) as usize;
@@ -155,10 +198,11 @@ impl Wheel {
             let entries = core::mem::take(&mut self.levels[exp.level].slots[exp.slot]);
             self.levels[exp.level].occupied &= !(1 << exp.slot);
             if exp.level == 0 {
+                self.len -= entries.len();
                 out.extend(entries);
             } else {
                 for entry in entries {
-                    self.insert(entry); // cascade down toward level 0
+                    self.place(entry); // cascade down toward level 0
                 }
             }
         }
@@ -280,5 +324,34 @@ mod tests {
         let mut w = Wheel::new();
         assert!(fire_to(&mut w, 1_000_000).is_empty());
         assert_eq!(w.elapsed(), 1_000_000);
+    }
+
+    /// Waiters that drop their sleep before it fires leave no
+    /// growing trail: the wheel holds about as many entries as are
+    /// live, not one per insert.
+    #[test]
+    fn dropped_waiters_are_swept() {
+        let mut w = Wheel::new();
+        let mut live = Vec::new();
+        for i in 0..100 {
+            let (e, done) = entry(1_000_000 + i);
+            w.insert(e);
+            live.push(done);
+        }
+        for i in 0..100_000 {
+            let (e, done) = entry(1_000_000 + i);
+            w.insert(e);
+            drop(done);
+        }
+        assert!(w.len() <= 2 * SWEEP_MIN + 200, "{} entries", w.len());
+        let mut fired = Vec::new();
+        w.advance(2_000_000, &mut fired);
+        let kept = fired
+            .iter()
+            .filter(|e| Arc::strong_count(&e.done) > 1)
+            .count();
+        assert_eq!(kept, 100, "a live waiter's entry was lost");
+        assert!(w.is_empty());
+        drop(live);
     }
 }

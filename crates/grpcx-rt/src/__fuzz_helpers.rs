@@ -82,6 +82,8 @@ pub fn drive_timer(data: &[u8]) {
     let mut wheel = Wheel::new();
     let mut now: u64 = 0;
     let mut pending: u64 = 0;
+    // the waiters' flags: a timer whose waiter is gone may be swept
+    let mut waiters = Vec::new();
 
     for chunk in data.chunks(2).take(2048) {
         let byte = chunk[0];
@@ -89,10 +91,12 @@ pub fn drive_timer(data: &[u8]) {
         if byte & 1 == 0 {
             // Insert at a strictly-future deadline (+1 avoids when < now).
             let when = now.saturating_add(arg + 1);
+            let done = Arc::new(AtomicBool::new(false));
+            waiters.push(Arc::clone(&done));
             wheel.insert(Entry {
                 when,
                 waker: noop_waker(),
-                done: Arc::new(AtomicBool::new(false)),
+                done,
             });
             pending += 1;
         } else {
