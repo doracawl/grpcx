@@ -124,13 +124,25 @@ impl Shared {
     /// Append received message bytes. `Err` when the head message
     /// declares more than [`MAX_MESSAGE`]; the call has failed.
     pub(crate) fn push_in(&self, bytes: &[u8]) -> Result<(), ()> {
+        self.fill_in(|buf| {
+            buf.extend_from_slice(bytes);
+            bytes.len()
+        })
+    }
+
+    /// [`push_in`](Self::push_in) with `fill` appending straight
+    /// into the call's buffer (it returns how many bytes it added),
+    /// which spares a copy and a buffer per read.
+    pub(crate) fn fill_in(&self, fill: impl FnOnce(&mut Vec<u8>) -> usize) -> Result<(), ()> {
         let waker = {
             let mut st = self.lock();
-            st.in_total += bytes.len() as u64;
             if !st.rx_alive {
+                let mut drop_buf = Vec::new();
+                st.in_total += fill(&mut drop_buf) as u64;
                 return Ok(());
             }
-            st.in_buf.extend_from_slice(bytes);
+            let n = fill(&mut st.in_buf);
+            st.in_total += n as u64;
             if st.head_len().is_some_and(|l| l > MAX_MESSAGE) {
                 st.failed = Some(RpcError::Status(Status {
                     code: StatusCode::ResourceExhausted,
@@ -141,7 +153,7 @@ impl Shared {
                 wake2(w);
                 return Err(());
             }
-            if st.head_ready() {
+            if n > 0 && st.head_ready() {
                 st.rx_waker.take()
             } else {
                 None

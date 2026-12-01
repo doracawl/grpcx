@@ -118,16 +118,21 @@ fn step_in(conn: &mut H3Connection, c: &mut H3Call) -> Result<bool, ()> {
     }
     let mut progressed = false;
     if c.shared.in_room() > 0 {
-        let mut buf = Vec::new();
-        let (n, _) = conn.read_data(&c.rs, &mut buf).map_err(|_| ())?;
+        let mut read = Ok((0, false));
+        let pushed = c.shared.fill_in(|buf| {
+            let start = buf.len();
+            read = conn.read_data(&c.rs, buf);
+            buf.len() - start
+        });
+        let (n, _) = read.map_err(|_| ())?;
         if n > 0 {
             progressed = true;
-            if c.shared.push_in(&buf).is_err() {
-                conn.cancel_request(&c.rs);
-                c.in_done = true;
-                c.out_done = true;
-                return Ok(true);
-            }
+        }
+        if pushed.is_err() {
+            conn.cancel_request(&c.rs);
+            c.in_done = true;
+            c.out_done = true;
+            return Ok(true);
         }
     }
     let (left, fin) = conn.data_buffer_status(&c.rs);
