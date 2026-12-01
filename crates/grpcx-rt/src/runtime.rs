@@ -483,12 +483,21 @@ fn run_driver(shared: Arc<Shared>, mut reactor: Reactor) {
                 let _ = shared.driver_unparker.reset();
                 continue;
             }
-            let entry = shared.io.lock().unwrap().map.remove(&token);
+            // One-shot: deregister so a level-triggered backend does
+            // not re-fire before the waiter re-registers. Removal and
+            // deregistration happen under the io lock, as registration
+            // does: a waiter that gave up on this readiness and
+            // registers the fd again must not find it still registered.
+            let entry = {
+                let mut io = shared.io.lock().unwrap();
+                let entry = io.map.remove(&token);
+                if let Some(e) = &entry {
+                    let mut source = SourceFd::new(e.fd);
+                    let _ = shared.registry.deregister(&mut source);
+                }
+                entry
+            };
             if let Some(entry) = entry {
-                // One-shot: deregister so a level-triggered backend does
-                // not re-fire before the waiter re-registers.
-                let mut source = SourceFd::new(entry.fd);
-                let _ = shared.registry.deregister(&mut source);
                 entry.waker.wake();
             }
         }
@@ -527,18 +536,15 @@ pub(crate) fn register_readable_mt(fd: RawFd, waker: Waker) -> Option<usize> {
     MT_CURRENT.with(|c| {
         let cur = c.borrow();
         let cur = cur.as_ref()?;
-        let token = cur.shared.io.lock().unwrap().alloc();
+        let mut io = cur.shared.io.lock().unwrap();
+        let token = io.alloc();
         let mut source = SourceFd::new(fd);
         cur.shared
             .registry
             .register(&mut source, Token(token), Interest::READABLE)
             .expect("grpcx-rt: reactor register failed");
-        cur.shared
-            .io
-            .lock()
-            .unwrap()
-            .map
-            .insert(token, IoEntry { fd, waker });
+        io.map.insert(token, IoEntry { fd, waker });
+        drop(io);
         // Interrupt the driver so it re-polls with the new fd registered.
         let _ = cur.shared.driver_unparker.wake();
         Some(token)
@@ -567,11 +573,12 @@ pub(crate) fn refresh_readable_mt(token: usize, waker: Waker) -> Option<bool> {
 pub(crate) fn deregister_readable_mt(token: usize, fd: RawFd) {
     let _ = MT_CURRENT.try_with(|c| {
         let cur = c.borrow();
-        if let Some(cur) = cur.as_ref()
-            && cur.shared.io.lock().unwrap().map.remove(&token).is_some()
-        {
-            let mut source = SourceFd::new(fd);
-            let _ = cur.shared.registry.deregister(&mut source);
+        if let Some(cur) = cur.as_ref() {
+            let mut io = cur.shared.io.lock().unwrap();
+            if io.map.remove(&token).is_some() {
+                let mut source = SourceFd::new(fd);
+                let _ = cur.shared.registry.deregister(&mut source);
+            }
         }
     });
 }
