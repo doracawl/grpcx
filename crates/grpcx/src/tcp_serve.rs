@@ -20,8 +20,6 @@ use crate::RpcError;
 use crate::live_tasks::LiveTasks;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-#[cfg(test)]
-use core::sync::atomic::AtomicU64;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use grpcx_rt::Notify;
@@ -64,9 +62,25 @@ pub(crate) fn serve_tcp_until<C: TcpServeConn + Send + 'static>(
 /// it), so an idle listener wakes ten times a second.
 const LISTEN_PARK: Duration = Duration::from_millis(100);
 
-/// Listener parks, all serve loops (tests).
+/// Listener parks per listening thread (tests: other tests in the
+/// process run listeners of their own).
 #[cfg(test)]
-pub(crate) static LISTEN_PARKS: AtomicU64 = AtomicU64::new(0);
+static LISTEN_PARKS: std::sync::Mutex<Vec<(std::thread::ThreadId, u64)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn listen_parks(id: std::thread::ThreadId, add: u64) -> u64 {
+    let mut all = LISTEN_PARKS.lock().unwrap();
+    if !all.iter().any(|(t, _)| *t == id) {
+        all.push((id, 0));
+    }
+    let e = all
+        .iter_mut()
+        .find(|(t, _)| *t == id)
+        .expect("pushed above");
+    e.1 += add;
+    e.1
+}
 
 /// Bind a TCP listener and serve until `stop` flips. `wrap`
 /// builds the per-connection transport from the accepted stream
@@ -160,7 +174,7 @@ where
             if let Some(p) = parker.as_mut() {
                 p.park(LISTEN_PARK)?;
                 #[cfg(test)]
-                LISTEN_PARKS.fetch_add(1, Ordering::Relaxed);
+                listen_parks(std::thread::current().id(), 1);
             }
         }
         #[cfg(not(any(
@@ -191,23 +205,34 @@ fn notify_all(wakes: &[Weak<Notify>]) {
 mod tests {
     use super::*;
 
+    fn idle_listener(stop: &Arc<AtomicBool>) -> std::thread::JoinHandle<Result<(), RpcError>> {
+        let stop = Arc::clone(stop);
+        std::thread::spawn(move || {
+            serve_tcp_until(&crate::Server::new(), "127.0.0.1:0", &stop, |s| {
+                s.accept_ws_mux()
+            })
+        })
+    }
+
     /// An idle listener parks for the stop-flag slice, not in a
-    /// tight loop.
+    /// tight loop; other listeners in the process (here two
+    /// neighbours) do not count toward its wakes.
     #[test]
     fn idle_listener_wakes_rarely() {
         let stop = Arc::new(AtomicBool::new(false));
-        let s2 = Arc::clone(&stop);
-        let t = std::thread::spawn(move || {
-            serve_tcp_until(&crate::Server::new(), "127.0.0.1:0", &s2, |s| {
-                s.accept_ws_mux()
-            })
-        });
+        let t = idle_listener(&stop);
+        let neighbours = [idle_listener(&stop), idle_listener(&stop)];
+        let id = t.thread().id();
+        let parks_of = || listen_parks(id, 0);
         std::thread::sleep(Duration::from_millis(200));
-        let p0 = LISTEN_PARKS.load(Ordering::Relaxed);
+        let p0 = parks_of();
         std::thread::sleep(Duration::from_secs(1));
-        let parks = LISTEN_PARKS.load(Ordering::Relaxed) - p0;
+        let parks = parks_of() - p0;
         stop.store(true, Ordering::Relaxed);
         t.join().unwrap().unwrap();
+        for n in neighbours {
+            n.join().unwrap().unwrap();
+        }
         assert!(parks <= 15, "{parks} listener wakes in 1 s");
     }
 }
