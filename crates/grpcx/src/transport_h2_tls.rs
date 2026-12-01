@@ -170,6 +170,14 @@ impl DatagramTransport for TlsTransport {
     }
 
     fn shutdown_write(&mut self) {
+        // close_notify first: without it the peer cannot tell this
+        // end from a cut connection (RFC 8446 §6.1)
+        if let TlsState::Open(conn) = &mut self.state {
+            let alert = conn.close_notify();
+            if self.tcp.send_queued(&alert).is_err() || self.tcp.flush() != Ok(0) {
+                return; // not written whole: a FIN now would cut it
+            }
+        }
         self.tcp.shutdown_write();
     }
 
