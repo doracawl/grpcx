@@ -79,13 +79,21 @@ pipelines or the v2 wire pipelines transparently.
   of their caps.
 - `StreamRx::closed`: waits for the peer to end its direction or the
   call to fail without taking a message.
-- `Server::set_admit`: a check of every new connection's peer address
-  on the TCP serve loops and the QUIC ones (h3, WebTransport), run
-  before any of its bytes is read and so before its TLS handshake. A
-  refused TCP connection is closed at once, a refused client Initial
-  dropped without state; the value returned for an admitted connection
-  (`Admitted`) is dropped when the connection ends, so a server can
-  count connections per source and handshakes per minute.
+- `Server::set_admit`: a check of every new connection's peer address,
+  run before any of its bytes is read and so before its TLS handshake.
+  The TCP listeners (h2c, h2 over TLS, tcp-mux v1 and v2, ws-mux,
+  ws-mux over TLS) run it at accept and close a refused connection at
+  once. The QUIC listeners (h3, WebTransport) run it only once the
+  client's address is validated, by its first packet to the connection
+  id the server picked (RFC 9000 §8.1): a client Initial's source
+  address is unvalidated, and a flood of Initials with forged addresses
+  never reaches the check. Until then a QUIC connection is one of at
+  most 1024 unvalidated ones per listener, the oldest dropped for a new
+  one; a refused one is dropped without a word. UDS and shared memory
+  have no peer address and do not run it. The value returned for an
+  admitted connection (`Admitted`) is dropped when the connection ends,
+  so a server can count connections per source and handshakes per
+  minute.
 
 ### Fixed (streaming)
 - A plain call on a windowed ws-mux link for a service the server does

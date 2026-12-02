@@ -412,7 +412,14 @@ impl Server {
         let mut handles: Vec<std::thread::JoinHandle<()>> = Vec::new();
         while !stop.load(Ordering::Relaxed) {
             match listener.accept() {
-                Ok((stream, _addr)) => {
+                Ok((stream, peer)) => {
+                    // dropping a refused stream closes it before a byte is read
+                    let Some(admitted) = self
+                        .admit_fn()
+                        .map_or(Some(None), |admit| admit(peer).map(Some))
+                    else {
+                        continue;
+                    };
                     if !busy_poll && let Err(e) = stream.set_nonblocking(false) {
                         let _ = e;
                     }
@@ -431,6 +438,7 @@ impl Server {
                         } else {
                             serve_one(stream, &server);
                         }
+                        drop(admitted);
                     });
                     handles.push(h);
                 }

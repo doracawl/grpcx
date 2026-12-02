@@ -12,6 +12,15 @@
 // migrate: a connection's replies go to the address of its
 // first datagram, though packets for its ids are taken from
 // any address.
+//
+// A client Initial's source address is the sender's claim. A
+// connection's address counts as validated once a datagram
+// arrives for the id we picked: only a client that got our
+// first flight at that address knows it (RFC 9000 §8.1, the id
+// carries 64 random bits). The server's admission check runs
+// then, not at the Initial, so a flood of Initials with forged
+// addresses never reaches it; until then a connection is one of
+// at most `MAX_UNVALIDATED`, the oldest dropped for a new one.
 
 use crate::RpcError;
 use alloc::sync::Arc;
@@ -19,12 +28,23 @@ use alloc::vec::Vec;
 use core::future::Future;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use grpcx_quic::{ConnectionId, LOCAL_CID_LEN};
-use std::collections::HashMap;
 use std::sync::Mutex;
 
-/// Live connections one router serves at most; Initials past
-/// it are dropped until connections end.
+/// Connections with a validated address past which a router drops
+/// Initials until connections end. The unvalidated ones are not
+/// counted here, so forged Initials cannot use these places up; the
+/// router holds at most this many and `MAX_UNVALIDATED` together.
 const MAX_CONNECTIONS: usize = 4096;
+/// Connections whose address is not validated yet, at most: past
+/// it the oldest is dropped for the new one, so forged Initials
+/// can take this many places but cannot keep a real client, which
+/// answers within a round trip, from getting through.
+const MAX_UNVALIDATED: usize = 1024;
+/// Datagrams read before the router looks at its ended connections
+/// and its stop flag again: a socket that is never empty must not
+/// keep ended connections, and what the admission check counts for
+/// them, in the table.
+const ROUND: usize = 256;
 /// Datagrams queued per connection before the router drops
 /// (QUIC loss recovery owns a drop).
 const INBOX_DEPTH: usize = 256;
@@ -40,6 +60,8 @@ pub(crate) struct RouterStats {
     pub(crate) conns: AtomicUsize,
     /// Connection ids routed (two per connection).
     pub(crate) routes: AtomicUsize,
+    /// Connections whose address is not validated yet.
+    pub(crate) unvalidated: AtomicUsize,
     /// Times a connection task woke from a park, all tasks.
     pub(crate) wakeups: Arc<AtomicU64>,
 }
@@ -83,10 +105,11 @@ pub(crate) fn route_key(dg: &[u8]) -> Option<(ConnectionId, bool)> {
 }
 
 /// Route datagrams arriving on `sock` until `stop` flips true.
-/// `admit` (the server's check) may refuse a new connection by its
-/// peer address before anything is made for it; `start` turns an
-/// admitted one into its task (or `None` to refuse it); tasks run
-/// on a `grpcx_rt::Runtime`. Task wakeups count into `wakeups`.
+/// `start` turns a new connection into its task (or `None` to
+/// refuse it); tasks run on a `grpcx_rt::Runtime`. `admit` (the
+/// server's check) sees a connection's peer address once it is
+/// validated and may refuse it then: the connection is dropped.
+/// Task wakeups count into `wakeups`.
 pub(crate) fn serve<F, Fut>(
     sock: std::net::UdpSocket,
     stop: &AtomicBool,
@@ -131,7 +154,7 @@ where
     let task_stop = Arc::new(AtomicBool::new(false));
     let live = Arc::new(crate::live_tasks::LiveTasks::default());
     let ended: Arc<Mutex<Vec<u64>>> = Arc::default();
-    let mut table = Table::default();
+    let mut table = Table::new(MAX_UNVALIDATED);
     let mut buf = vec![0u8; 65535];
     #[cfg(any(
         target_os = "linux",
@@ -146,7 +169,7 @@ where
             table.remove(n);
         }
         let mut progressed = false;
-        loop {
+        for _ in 0..ROUND {
             let (n, from) = match sock.recv_from(&mut buf) {
                 Ok(r) => r,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -160,18 +183,13 @@ where
             let Some((key, initial)) = route_key(dg) else {
                 continue;
             };
-            if table.deliver(&key, dg)
+            if table.deliver(&key, dg, admit)
                 || !initial
                 || n < MIN_INITIAL_DATAGRAM
-                || table.conns >= MAX_CONNECTIONS
+                || table.validated() >= MAX_CONNECTIONS
             {
                 continue;
             }
-            let admitted = match admit.map(|admit| admit(from)) {
-                Some(None) => continue,
-                Some(Some(a)) => Some(a),
-                None => None,
-            };
             let cid =
                 grpcx_quic::random_cid().map_err(|_| RpcError::Transport("quic: no randomness"))?;
             let (tx, rx) = grpcx_rt::channel(INBOX_DEPTH);
@@ -190,18 +208,20 @@ where
                 continue;
             };
             let _ = tx.try_send(dg.to_vec());
-            let id = table.insert([key, cid], tx);
+            let id = table.insert(key, cid, from, tx);
             let (live, ended) = (Arc::clone(&live), Arc::clone(&ended));
             live.enter();
             rt.spawn(async move {
                 fut.await;
-                drop(admitted);
                 ended.lock().expect("ended list").push(id);
                 live.exit();
             });
         }
-        stats.conns.store(table.conns, Ordering::Relaxed);
-        stats.routes.store(table.by_id.len(), Ordering::Relaxed);
+        stats.conns.store(table.conns(), Ordering::Relaxed);
+        stats.routes.store(table.routes(), Ordering::Relaxed);
+        stats
+            .unvalidated
+            .store(table.unvalidated(), Ordering::Relaxed);
         if !progressed {
             #[cfg(any(
                 target_os = "linux",
@@ -236,53 +256,9 @@ where
     Ok(())
 }
 
-/// Connection id → inbox. Each connection holds two ids; both
-/// go when its task reports the end (or a send finds the inbox
-/// closed first).
-#[derive(Default)]
-struct Table {
-    by_id: HashMap<ConnectionId, (u64, grpcx_rt::Sender<Vec<u8>>)>,
-    next: u64,
-    conns: usize,
-}
-
-impl Table {
-    fn insert(&mut self, keys: [ConnectionId; 2], tx: grpcx_rt::Sender<Vec<u8>>) -> u64 {
-        let n = self.next;
-        self.next += 1;
-        self.conns += 1;
-        for k in keys {
-            self.by_id.insert(k, (n, tx.clone()));
-        }
-        n
-    }
-
-    /// Drop connection `n`'s ids (and its inbox with any queued
-    /// datagrams).
-    fn remove(&mut self, n: u64) {
-        let before = self.by_id.len();
-        self.by_id.retain(|_, v| v.0 != n);
-        if self.by_id.len() < before {
-            self.conns -= 1;
-        }
-    }
-
-    /// `true` when the datagram belongs to a live connection
-    /// (queued, or dropped on a full inbox).
-    fn deliver(&mut self, key: &ConnectionId, dg: &[u8]) -> bool {
-        let Some((n, tx)) = self.by_id.get(key) else {
-            return false;
-        };
-        match tx.try_send(dg.to_vec()) {
-            Ok(()) | Err(grpcx_rt::TrySendError::Full(_)) => true,
-            Err(grpcx_rt::TrySendError::Closed(_)) => {
-                let n = *n;
-                self.remove(n);
-                false
-            }
-        }
-    }
-}
+#[path = "quic_table.rs"]
+mod table;
+use table::Table;
 
 #[cfg(test)]
 mod tests {
@@ -320,24 +296,6 @@ mod tests {
         let mut over = vec![0xc0, 0, 0, 0, 1, 21];
         over.extend_from_slice(&[0; 21]);
         assert!(route_key(&over).is_none());
-    }
-
-    #[test]
-    fn a_closed_inbox_releases_both_ids() {
-        let mut t = Table::default();
-        let id = |b: u8| ConnectionId {
-            bytes: [b; 20],
-            len: 8,
-        };
-        let (tx, rx) = grpcx_rt::channel(1);
-        t.insert([id(1), id(2)], tx);
-        assert!(t.deliver(&id(2), b"x"));
-        assert!(t.deliver(&id(1), b"y")); // full inbox: dropped, still routed
-        drop(rx);
-        assert!(!t.deliver(&id(1), b"z"));
-        assert!(t.by_id.is_empty());
-        assert_eq!(t.conns, 0);
-        assert!(!t.deliver(&id(2), b"z"));
     }
 }
 

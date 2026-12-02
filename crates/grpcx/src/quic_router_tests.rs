@@ -226,54 +226,72 @@ impl Drop for Live {
     }
 }
 
+/// Initials that never answer (as from forged addresses) start
+/// connections but never reach the admission check; a real client
+/// reaches it once, and what it kept is dropped with the router.
 #[test]
-fn a_refused_initial_makes_no_connection_and_an_admitted_one_is_counted_out() {
+fn the_check_sees_only_clients_that_validated_their_address() {
     let (sock, addr) = bound();
+    let (client_tls, server_tls) = configs();
     let stats = Arc::new(RouterStats::default());
     let stop = Arc::new(AtomicBool::new(false));
-    let started = Arc::new(AtomicUsize::new(0));
     let asked = Arc::new(AtomicUsize::new(0));
     let live = Arc::new(AtomicUsize::new(0));
     let (s2, a2, st2) = (stats.clone(), sock, stop.clone());
-    let (n2, q2, l2) = (started.clone(), asked.clone(), live.clone());
+    let (q2, l2) = (asked.clone(), live.clone());
     let router = std::thread::spawn(move || {
-        // the first 5 connections get in, every later one is refused
         let admit = move |_: core::net::SocketAddr| -> Option<crate::Admitted> {
-            if q2.fetch_add(1, Ordering::Relaxed) >= 5 {
-                return None;
-            }
+            q2.fetch_add(1, Ordering::Relaxed);
             l2.fetch_add(1, Ordering::Relaxed);
             Some(Box::new(Live(Arc::clone(&l2))))
         };
+        let mut server = Server::new();
+        server.register(Box::new(Echo));
         serve_with(a2, &st2, &s2, Some(&admit), |a| {
-            n2.fetch_add(1, Ordering::Relaxed);
-            Some(async move {
-                let _ = a.rx.recv().await;
-            })
+            let mut conn = server.accept_h3_with_cid(&server_tls, a.cid).ok()?;
+            conn.set_handshake_timeout_us(300_000);
+            let server = server.clone();
+            Some(crate::transport_h3::serve::drive_h3_conn(conn, a, server))
         })
         .unwrap();
     });
-    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-    wait_for("the check to see 20 connections", 10, || {
-        for i in 0..20u8 {
-            client.send_to(&garbage_initial(i + 1), &addr).unwrap();
+    let junk = UdpSocket::bind("127.0.0.1:0").unwrap();
+    wait_for("garbage connections", 10, || {
+        for i in 0..40u8 {
+            junk.send_to(&garbage_initial(i + 1), &addr).unwrap();
         }
-        std::thread::sleep(Duration::from_millis(50));
-        asked.load(Ordering::Relaxed) >= 20
+        std::thread::sleep(Duration::from_millis(20));
+        stats.unvalidated.load(Ordering::Relaxed) == 40
     });
     assert_eq!(
-        started.load(Ordering::Relaxed),
-        5,
-        "only admitted ones start"
+        asked.load(Ordering::Relaxed),
+        0,
+        "no unvalidated address is checked"
     );
-    // each task ends after its first datagram: what the check kept
-    // for it is dropped with it
-    wait_for("the admitted to end", 5, || {
-        live.load(Ordering::Relaxed) == 0
-    });
-    wait_for("the table to empty", 5, || {
-        stats.conns.load(Ordering::Relaxed) == 0
+
+    let mut ch = crate::ConnectedChannel::connect_h3(&addr, &client_tls, "localhost").unwrap();
+    let method = Method {
+        service: "test.Echo".into(),
+        method: "Say".into(),
+        kind: RpcKind::Unary,
+    };
+    let (resp, _) = ch.call_unary(&method, &Metadata::default(), b"hi").unwrap();
+    assert_eq!(resp, b"hi");
+    assert_eq!(
+        asked.load(Ordering::Relaxed),
+        1,
+        "checked once, when validated"
+    );
+    assert_eq!(live.load(Ordering::Relaxed), 1);
+    wait_for("the garbage to time out", 5, || {
+        stats.conns.load(Ordering::Relaxed) == 1 && stats.unvalidated.load(Ordering::Relaxed) == 0
     });
     stop.store(true, Ordering::Relaxed);
     router.join().unwrap();
+    assert_eq!(
+        live.load(Ordering::Relaxed),
+        0,
+        "dropped with its connection"
+    );
+    drop(ch);
 }

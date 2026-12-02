@@ -158,8 +158,8 @@ where
 
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((stream, _peer)) => {
-                let admitted = match server.admit_fn().map(|admit| admit(_peer)) {
+            Ok((stream, peer)) => {
+                let admitted = match server.admit_fn().map(|admit| admit(peer)) {
                     // dropping the stream closes it before a byte is read
                     Some(None) => continue,
                     Some(Some(a)) => Some(a),
@@ -178,7 +178,7 @@ where
                     #[cfg(feature = "transport-ws-mux")]
                     rt: rt.handle(),
                     #[cfg(feature = "transport-ws-mux")]
-                    peer: _peer,
+                    peer,
                 };
                 let server = server.clone();
                 let live = Arc::clone(&live);
