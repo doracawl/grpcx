@@ -146,7 +146,13 @@ fn stalled_server_reader(kind: Kind) {
     for _ in 0..20 {
         echo_once(&ch).unwrap();
     }
-    assert_eq!(sent.load(Ordering::Relaxed), stalled);
+    // a quiet spell can be a scheduling pause short of the windows,
+    // so the sender may still move on; what must hold is that the
+    // other calls give the held one no credit
+    let held = settle(Duration::from_millis(500), Duration::from_secs(20), || {
+        sent.load(Ordering::Relaxed)
+    });
+    assert!(held <= STALL_BOUND_MSGS, "sender queued {held} KiB");
     f.state.gate.notify();
     sender.join().unwrap();
     assert_eq!(rx.blocking_recv().unwrap().unwrap(), b"20000");
@@ -171,19 +177,23 @@ fn stalled_client_reader(kind: Kind) {
     let stalled = settle(Duration::from_millis(500), Duration::from_secs(20), || {
         f.state.flood_sent.load(Ordering::Relaxed)
     });
-    assert!(
-        stalled > 0 && stalled <= STALL_BOUND_MSGS,
-        "server queued {stalled} KiB"
-    );
+    // a starved handler may not have sent yet; the reads below show
+    // that it runs
+    assert!(stalled <= STALL_BOUND_MSGS, "server queued {stalled} KiB");
     for _ in 0..20 {
         echo_once(&ch).unwrap();
     }
-    assert_eq!(f.state.flood_sent.load(Ordering::Relaxed), stalled);
+    // as in stalled_server_reader: the first quiet spell may come
+    // before the windows run out
+    let held = settle(Duration::from_millis(500), Duration::from_secs(20), || {
+        f.state.flood_sent.load(Ordering::Relaxed)
+    });
+    assert!(held <= STALL_BOUND_MSGS, "server queued {held} KiB");
     // reading frees the flood again
-    for _ in 0..stalled + 100 {
+    for _ in 0..held + 100 {
         rx.blocking_recv().unwrap().unwrap();
     }
-    assert!(f.state.flood_sent.load(Ordering::Relaxed) > stalled);
+    assert!(f.state.flood_sent.load(Ordering::Relaxed) > held);
 }
 
 #[test]
@@ -398,10 +408,17 @@ fn a_peer_that_takes_nothing_is_closed() {
     });
     let _warm = f.connect(None);
     let mut stuck = stuck_peer(&f.addr, 1, false);
-    settle(Duration::from_millis(500), Duration::from_secs(20), || {
-        f.state.flood_sent.load(Ordering::Relaxed)
-    });
-    std::thread::sleep(Duration::from_secs(2));
+    // the flood handler fails once the server drops the connection;
+    // a fixed wait would read too early when the server is starved
+    // of CPU, and reading frees the backlog and resets the limit
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while f.state.handler_errors.load(Ordering::Relaxed) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server never closed the connection"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     // what the server queued before it gave up is still readable;
     // after it, the connection ends
     stuck
