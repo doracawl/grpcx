@@ -118,9 +118,14 @@ pub use mux::{
 pub use server::Server;
 pub use status::{Status, StatusCode};
 #[cfg(any(feature = "transport-h3", feature = "transport-ws-mux"))]
-pub use stream::{CallFuture, Liveness, StreamChannel, StreamRx, StreamTx, StreamingService};
+pub use stream::{
+    CallFuture, DEFAULT_MAX_MESSAGE, Liveness, Peer, StreamChannel, StreamRx, StreamTx,
+    StreamingService,
+};
 #[cfg(feature = "transport-tcp-mux")]
 pub use tcpmux::TcpMuxServerConn;
+#[cfg(any(feature = "transport-h2-tls", feature = "transport-ws-mux-tls"))]
+pub use transport_common::TlsTransport;
 #[cfg(any(
     feature = "transport-h3",
     feature = "transport-h2",
@@ -133,8 +138,6 @@ pub use transport_common::{
 };
 #[cfg(feature = "transport-h2")]
 pub use transport_h2::H2ServerConn;
-#[cfg(feature = "transport-h2-tls")]
-pub use transport_h2::TlsTransport;
 #[cfg(feature = "transport-h3")]
 pub use transport_h3::{ServerConn, UdpTransport, UnaryCall};
 #[cfg(feature = "transport-h3")]
@@ -342,12 +345,10 @@ pub struct Metadata {
 
 /// Kernel-attested credentials of the connection peer.
 ///
-/// Populated for the `transport-uds` / `transport-shmem`
-/// transports — where the peer side of the AF_UNIX
-/// rendezvous socket has a kernel-known `uid` / `gid` /
-/// `pid` — and left `None` for `transport-tcp-mux` /
-/// `transport-h2c` / `transport-h2-tls` / `transport-h3`
-/// where no kernel-attested identity exists.
+/// Populated for the `transport-uds` / `transport-shmem` transports,
+/// where the peer side of the AF_UNIX rendezvous socket has a
+/// kernel-known `uid` / `gid` / `pid`; `None` on the network
+/// transports, where no kernel-attested identity exists.
 ///
 /// `gid` and `pid` are platform-dependent: Linux's
 /// `SO_PEERCRED` yields all three; Darwin / FreeBSD's
@@ -446,12 +447,9 @@ impl CallContext {
         self.trailing = trailing;
     }
 
-    /// Kernel-attested credentials of the connection
-    /// peer, when the transport supplies them
-    /// (`transport-uds` / `transport-shmem`). `None` on
-    /// the network transports (`transport-tcp-mux` /
-    /// `transport-h2c` / `transport-h2-tls` /
-    /// `transport-h3`).
+    /// Kernel-attested credentials of the connection peer, when the
+    /// transport supplies them (`transport-uds` / `transport-shmem`);
+    /// `None` on the network transports.
     pub fn peer_cred(&self) -> Option<&PeerCred> {
         self.peer_cred.as_ref()
     }

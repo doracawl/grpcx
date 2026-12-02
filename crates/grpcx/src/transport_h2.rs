@@ -430,6 +430,3 @@ impl H2ServerConn {
 #[cfg(feature = "transport-h2-tls")]
 #[path = "transport_h2_tls.rs"]
 mod tls;
-
-#[cfg(feature = "transport-h2-tls")]
-pub use tls::TlsTransport;

@@ -60,6 +60,8 @@ fn a_closing_connection_ends_though_its_peer_only_sends() {
         wakeups: Arc::new(AtomicU64::new(0)),
         #[cfg(feature = "transport-ws-mux")]
         rt: rt.handle(),
+        #[cfg(feature = "transport-ws-mux")]
+        peer: ([127, 0, 0, 1], 9).into(),
     };
     let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let fd = std::os::fd::AsRawFd::as_raw_fd(&sock);
@@ -135,6 +137,8 @@ fn a_full_backlog_that_shrank_while_parked_still_stalls_out() {
         wakeups: Arc::new(AtomicU64::new(0)),
         #[cfg(feature = "transport-ws-mux")]
         rt: rt.handle(),
+        #[cfg(feature = "transport-ws-mux")]
+        peer: ([127, 0, 0, 1], 9).into(),
     };
     // the read end of a pipe nobody writes: never readable, never
     // writable, so only a deadline can wake the task

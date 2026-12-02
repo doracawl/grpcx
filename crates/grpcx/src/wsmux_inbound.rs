@@ -16,16 +16,30 @@ use grpcx_ws::ReassemblyOutput;
 /// whole or in fragments: a message of the largest size a call
 /// accepts, with its gRPC prefix and mux header. A frame header
 /// declaring more is refused before its payload is buffered.
-pub(super) const MAX_WS_MESSAGE: usize = crate::stream::call::MAX_MESSAGE + 16;
+/// A server with only streaming services takes the largest of
+/// their caps instead (`StreamingService::max_message`).
+pub(super) fn max_ws_message(server: &crate::Server) -> usize {
+    server.largest_message() + 16
+}
+
+/// The value of header `name` (ASCII, any case) in an HTTP/1.1
+/// request head; the first one when it repeats.
+pub(super) fn header(head: &[u8], name: &str) -> Option<alloc::string::String> {
+    let text = core::str::from_utf8(head).ok()?;
+    text.split("\r\n").skip(1).find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim().into())
+    })
+}
 
 impl WsMuxServerConn {
     /// Decode every whole WS message and route its mux frame. A
-    /// frame or message past MAX_WS_MESSAGE closes the link with
+    /// frame or message past the link's cap closes the link with
     /// 1009 (message too big).
     pub(super) fn drain(&mut self) -> Result<(), RpcError> {
         use grpcx_ws::WsError;
         loop {
-            let (frame, used) = match grpcx_ws::decode_frame_max(&self.in_buf, MAX_WS_MESSAGE) {
+            let (frame, used) = match grpcx_ws::decode_frame_max(&self.in_buf, self.max_ws) {
                 Ok(r) => r,
                 Err(WsError::Truncated) => return Ok(()),
                 Err(WsError::PayloadTooLarge) => {

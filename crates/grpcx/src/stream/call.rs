@@ -25,7 +25,8 @@ pub(crate) const OUT_CAP: usize = 64 * 1024;
 /// Unread inbound bytes past which the loop stops taking more
 /// (the receive window of a call).
 pub(crate) const IN_CAP: usize = 256 * 1024;
-/// Largest inbound message.
+/// Largest inbound message, unless the service of a server call
+/// sets its own (`StreamingService::max_message`).
 pub(crate) const MAX_MESSAGE: usize = 4 << 20;
 const FRAME_HEADER: usize = 5;
 
@@ -59,6 +60,9 @@ pub(crate) struct State {
     rx_alive: bool,
     /// The link-wide count of unread bytes this call adds to.
     budget: Option<Arc<AtomicUsize>>,
+    /// Largest message this call takes; a head declaring more
+    /// fails the call before its body is buffered.
+    max_message: usize,
 }
 
 impl Drop for State {
@@ -79,6 +83,7 @@ impl Shared {
         st.tx_alive = true;
         st.rx_alive = true;
         st.reported_allowed = IN_CAP as u64;
+        st.max_message = MAX_MESSAGE;
         Arc::new(Shared {
             st: Mutex::new(st),
             conn,
@@ -88,6 +93,15 @@ impl Shared {
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.st.lock().expect("call state")
+    }
+
+    pub(crate) fn set_max_message(&self, n: usize) {
+        self.lock().max_message = n;
+    }
+
+    #[cfg(feature = "transport-wt")]
+    pub(crate) fn max_message(&self) -> usize {
+        self.lock().max_message
     }
 
     pub(crate) fn wake_conn(&self) {
@@ -138,7 +152,7 @@ impl Shared {
     }
 
     /// Append received message bytes. `Err` when the head message
-    /// declares more than [`MAX_MESSAGE`]; the call has failed.
+    /// declares more than the call's cap; the call has failed.
     #[cfg(any(feature = "transport-ws-mux", feature = "transport-wt"))]
     pub(crate) fn push_in(&self, bytes: &[u8]) -> Result<(), ()> {
         self.fill_in(|buf| {
@@ -163,7 +177,7 @@ impl Shared {
             if let Some(b) = &st.budget {
                 b.fetch_add(n, Ordering::Relaxed);
             }
-            if st.head_len().is_some_and(|l| l > MAX_MESSAGE) {
+            if st.head_len().is_some_and(|l| l > st.max_message) {
                 st.failed = Some(RpcError::Status(Status {
                     code: StatusCode::ResourceExhausted,
                     message: "message exceeds the size limit".into(),
@@ -359,7 +373,7 @@ impl State {
     fn allowed(&self) -> u64 {
         let window = self.in_consumed + IN_CAP as u64;
         let head_end = self.head_len().map_or(0, |l| {
-            self.in_consumed + (FRAME_HEADER + l.min(MAX_MESSAGE)) as u64
+            self.in_consumed + (FRAME_HEADER + l.min(self.max_message)) as u64
         });
         window.max(head_end)
     }

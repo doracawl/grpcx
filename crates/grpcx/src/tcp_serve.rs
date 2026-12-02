@@ -158,7 +158,7 @@ where
 
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok((stream, _peer)) => {
                 let fd = stream.as_raw_fd();
                 let t = wrap(stream)?;
                 let conn = accept(server);
@@ -171,6 +171,8 @@ where
                     wakeups: Arc::clone(wakeups),
                     #[cfg(feature = "transport-ws-mux")]
                     rt: rt.handle(),
+                    #[cfg(feature = "transport-ws-mux")]
+                    peer: _peer,
                 };
                 let server = server.clone();
                 let live = Arc::clone(&live);

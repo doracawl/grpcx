@@ -219,3 +219,9 @@ impl DatagramTransport for TcpTransport {
         Ok(true)
     }
 }
+
+#[cfg(any(feature = "transport-h2-tls", feature = "transport-ws-mux-tls"))]
+#[path = "tls_transport.rs"]
+mod tls;
+#[cfg(any(feature = "transport-h2-tls", feature = "transport-ws-mux-tls"))]
+pub use tls::TlsTransport;

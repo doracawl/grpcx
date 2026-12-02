@@ -179,6 +179,11 @@ impl<H: WtHandler> WtConn<H> {
             };
             if let Some(s) = Session::answer(&mut self.conn, rs, &headers, path).map_err(wt_err)? {
                 self.session = Some(s);
+                if let Some(cx) = self.cx.as_mut() {
+                    let origin = headers.iter().find(|h| h.name == b"origin");
+                    cx.peer.origin =
+                        origin.and_then(|h| core::str::from_utf8(&h.value).ok().map(Into::into));
+                }
             }
         }
         let Some(session) = self.session.as_mut() else {

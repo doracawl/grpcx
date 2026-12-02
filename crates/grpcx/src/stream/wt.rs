@@ -4,15 +4,16 @@
 // stream only while the call has room, and written only while
 // the stream's send buffer has room.
 
-use super::call::{MAX_MESSAGE, Shared};
+use super::call::Shared;
 use super::mux::MuxCall;
 use crate::RpcError;
 use crate::mux::decode_mux_frame;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-/// Largest record accepted: one message plus mux framing.
-const MAX_RECORD: usize = MAX_MESSAGE + 64;
+/// Room past the call's largest message for the mux framing of
+/// a record.
+const RECORD_FRAMING: usize = 64;
 
 pub(crate) struct WtStreamCall {
     call: MuxCall,
@@ -40,14 +41,17 @@ impl WtStreamCall {
         !self.peer_fin && (self.call.in_done || self.call.shared.in_room() > 0)
     }
 
-    /// Bytes read off the stream (and whether it ended).
+    /// Bytes read off the stream (and whether it ended). A record
+    /// declaring more than the call's largest message fails the
+    /// stream before it is buffered.
     pub(crate) fn feed(&mut self, bytes: &[u8], fin: bool) -> Result<(), RpcError> {
+        let max_record = self.call.shared.max_message() + RECORD_FRAMING;
         self.buf.extend_from_slice(bytes);
         let mut used = 0;
         while self.buf.len() - used >= 4 {
             let h = &self.buf[used..used + 4];
             let len = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as usize;
-            if len > MAX_RECORD {
+            if len > max_record {
                 return Err(RpcError::Transport("tcp-mux: record exceeds size cap"));
             }
             if self.buf.len() - used < 4 + len {

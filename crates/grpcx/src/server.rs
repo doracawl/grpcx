@@ -66,9 +66,8 @@ impl Server {
         self.max_send_stall = Some(stall);
     }
 
-    // read by the serve loops only
+    // read by the TCP serve loop only
     #[cfg(any(
-        feature = "transport-h3",
         feature = "transport-h2",
         feature = "transport-tcp-mux",
         feature = "transport-ws-mux"
@@ -125,6 +124,18 @@ impl Server {
         alloc::sync::Arc::get_mut(&mut self.streaming)
             .expect("grpcx: register while a serve loop is running")
             .push(svc);
+    }
+
+    /// Largest message any call of this server takes: with no
+    /// plain service, the largest of the streaming services' caps.
+    #[cfg(feature = "transport-ws-mux")]
+    pub(crate) fn largest_message(&self) -> usize {
+        let default = crate::stream::DEFAULT_MAX_MESSAGE;
+        if !self.services.is_empty() {
+            return default;
+        }
+        let caps = self.streaming.iter().map(|s| s.max_message());
+        caps.max().unwrap_or(default)
     }
 
     #[cfg(any(feature = "transport-h3", feature = "transport-ws-mux"))]

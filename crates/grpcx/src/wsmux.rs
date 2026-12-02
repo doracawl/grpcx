@@ -502,14 +502,13 @@ impl crate::transport_common::ConnectedChannel {
     }
 }
 
-#[cfg(feature = "transport-h2-tls")]
+#[cfg(feature = "transport-ws-mux-tls")]
 impl crate::transport_common::ConnectedChannel {
     /// [`connect_ws_mux`](Self::connect_ws_mux) over
     /// TLS 1.3: the WS upgrade + mux grammar ride
     /// [`TlsTransport`](crate::TlsTransport) exactly as
-    /// the h2 form does. Available when both
-    /// `transport-ws-mux` and `transport-h2-tls` are on
-    /// (both default; no separate feature).
+    /// the h2 form does. Feature `transport-ws-mux-tls`
+    /// (default).
     pub fn connect_ws_mux_tls(
         addr: &str,
         tls: &grpcx_crypto::TlsConfig,

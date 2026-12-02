@@ -76,7 +76,7 @@ impl Server {
     /// handshakes advance non-blockingly inside the shared
     /// accept loop, exactly like
     /// [`listen_h2_until`](Self::listen_h2_until).
-    #[cfg(feature = "transport-h2-tls")]
+    #[cfg(feature = "transport-ws-mux-tls")]
     pub fn listen_ws_mux_tls_until(
         &self,
         addr: &str,
@@ -94,7 +94,7 @@ impl Server {
 
     /// [`listen_ws_mux_tls_until`](Self::listen_ws_mux_tls_until)
     /// without a stop flag — serves forever.
-    #[cfg(feature = "transport-h2-tls")]
+    #[cfg(feature = "transport-ws-mux-tls")]
     pub fn listen_ws_mux_tls(
         &self,
         addr: &str,

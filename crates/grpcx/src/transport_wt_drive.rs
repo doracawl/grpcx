@@ -19,6 +19,10 @@ pub(crate) async fn drive_wt_conn<H: WtHandler>(mut c: WtConn<H>, a: crate::quic
     c.cx = Some(crate::stream::ConnCtx {
         rt: a.rt.clone(),
         wake: alloc::sync::Arc::clone(&wake),
+        peer: crate::Peer {
+            addr: Some(a.peer),
+            ..crate::Peer::default()
+        },
     });
     let mut next: Option<Vec<u8>> = None;
     loop {

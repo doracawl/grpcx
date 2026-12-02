@@ -21,10 +21,7 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
-# Lower-layer grpcx-* only (dep direction rule).
-# grpcx-io is L1; grpcx-rt is L2; grpcx-crypto is L3.
-grpcx-io = { path = "../grpcx-io" }
-grpcx-rt = { path = "../grpcx-rt" }
+# Lower-layer grpcx-* only (dep direction rule); none is needed.
 # Documented external exception — the L3 crypto interim wrapper. The only non-grpcx-* runtime dep in the workspace.
 # Retire-when: external cryptographer review window opens AND
 # self-impl passes BoGo + NIST CAVP. The `ring` feature pulls in

@@ -5,7 +5,7 @@
 //! the h2-TLS acceptance: shapes + deadline/reuse +
 //! untrusted-cert negative (no cleartext fallback).
 
-#![cfg(all(feature = "transport-ws-mux", feature = "transport-h2-tls"))]
+#![cfg(feature = "transport-ws-mux-tls")]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

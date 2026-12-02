@@ -54,16 +54,66 @@ impl StreamChannel {
         let t = crate::transport_common::TcpTransport::from_stream(stream)?;
         spawn_ws(addr, authority, liveness, t, fd)
     }
+
+    /// [`connect_ws_mux`](Self::connect_ws_mux) to an address the
+    /// caller resolved, so what it checked is what it dials;
+    /// `host` is the upgrade's `Host`.
+    ///
+    /// # Errors
+    /// The TCP connect failed.
+    pub fn connect_ws_mux_at(
+        addr: std::net::SocketAddr,
+        host: &str,
+        authority: &str,
+        liveness: Option<Liveness>,
+    ) -> Result<Self, RpcError> {
+        let stream = std::net::TcpStream::connect(addr)
+            .map_err(|_| RpcError::Transport("tcp: connect failed"))?;
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&stream);
+        let t = crate::transport_common::TcpTransport::from_stream(stream)?;
+        spawn_ws(host, authority, liveness, t, fd)
+    }
+
+    /// [`connect_ws_mux_at`](Self::connect_ws_mux_at) over TLS 1.3:
+    /// the server's certificate must verify for `server_name`
+    /// against the roots of `tls` (the system's, or one pinned
+    /// certificate). ALPN is `http/1.1`, which the upgrade rides;
+    /// `Host` is `server_name`, with the port unless it is 443.
+    ///
+    /// # Errors
+    /// The TCP connect failed, or `server_name` is not a valid
+    /// name. A certificate that does not verify fails the
+    /// channel once the handshake has run.
+    #[cfg(feature = "transport-ws-mux-tls")]
+    pub fn connect_ws_mux_tls(
+        addr: std::net::SocketAddr,
+        tls: &grpcx_crypto::TlsConfig,
+        server_name: &str,
+        authority: &str,
+        liveness: Option<Liveness>,
+    ) -> Result<Self, RpcError> {
+        let stream = std::net::TcpStream::connect(addr)
+            .map_err(|_| RpcError::Transport("tcp: connect failed"))?;
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&stream);
+        let mut tls = tls.clone();
+        tls.set_alpn(&[b"http/1.1"]);
+        let t = crate::TlsTransport::client_over(stream, &tls, server_name)?;
+        let host = match addr.port() {
+            443 => server_name.to_string(),
+            p => alloc::format!("{server_name}:{p}"),
+        };
+        spawn_ws(&host, authority, liveness, t, fd)
+    }
 }
 
 fn spawn_ws<T: DatagramTransport + Send + 'static>(
-    addr: &str,
+    host: &str,
     authority: &str,
     liveness: Option<Liveness>,
     t: T,
     fd: std::os::fd::RawFd,
 ) -> Result<StreamChannel, RpcError> {
-    let (key, mask) = derive_ws_entropy(addr);
+    let (key, mask) = derive_ws_entropy(host);
     let mut lv = LinkLiveness::new();
     if let Some(l) = liveness {
         lv.configure(l.keepalive, l.idle_timeout);
@@ -78,7 +128,7 @@ fn spawn_ws<T: DatagramTransport + Send + 'static>(
         calls: MuxCalls::new(false),
         liveness: lv,
     };
-    let host = addr.to_string();
+    let host = host.to_string();
     StreamChannel::spawn(authority, "grpcx-stream-ws", move |link| {
         grpcx_rt::block_on(drive(link, ws, t, fd, host));
     })
