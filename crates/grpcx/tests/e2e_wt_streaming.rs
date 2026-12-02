@@ -23,7 +23,8 @@ use grpcx_h3::{Connection as H3, Settings};
 use grpcx_quic::{QuicConnection, StreamId, TransportParams};
 use grpcx_wt::Session;
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
-use streaming_common::{SERVICE, SvcState, TestSvc, settle};
+use streaming_common::wait::settle;
+use streaming_common::{SERVICE, SvcState, TestSvc};
 
 struct Client {
     h3: H3,

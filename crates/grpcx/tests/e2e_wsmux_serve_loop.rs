@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use grpcx::Metadata;
 use streaming_common::plain::PLAIN;
-use streaming_common::{Fixture, Kind, SERVICE, settle};
+use streaming_common::wait::settle;
+use streaming_common::{Fixture, Kind, SERVICE};
 
 /// A ws-mux client past an upgrade without windows.
 fn raw_client(addr: &str) -> TcpStream {
