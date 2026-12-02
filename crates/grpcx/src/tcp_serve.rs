@@ -181,12 +181,12 @@ where
                     peer,
                 };
                 let server = server.clone();
-                let live = Arc::clone(&live);
-                live.enter();
+                let running = live.enter();
                 rt.spawn(async move {
+                    // dropped in reverse order, by a panic too
+                    let _running = running;
+                    let _admitted = admitted;
                     drive_tcp_conn(t, conn, fd, server, task).await;
-                    drop(admitted);
-                    live.exit();
                 });
                 // Re-poll immediately — accepts arrive in bursts.
                 continue;
@@ -376,6 +376,61 @@ mod tests {
         ) -> Result<(Vec<u8>, crate::Metadata), RpcError> {
             Ok((req.to_vec(), crate::Metadata::default()))
         }
+    }
+
+    struct Panics;
+
+    impl crate::Service for Panics {
+        fn name(&self) -> &str {
+            "test.Panics"
+        }
+        fn dispatch(
+            &self,
+            _: &str,
+            _: &crate::Metadata,
+            _: &[u8],
+        ) -> Result<(Vec<u8>, crate::Metadata), RpcError> {
+            panic!("a service that panics, as the test wants")
+        }
+    }
+
+    /// A connection whose task panicked is let go, and stopping the
+    /// server does not wait for it.
+    #[test]
+    fn a_panicking_connection_is_counted_out() {
+        use core::sync::atomic::AtomicUsize;
+        let live = Arc::new(AtomicUsize::new(0));
+        let l2 = Arc::clone(&live);
+        let mut server = crate::Server::new();
+        server.register(Box::new(Panics));
+        server.set_admit(move |_| {
+            l2.fetch_add(1, Ordering::Relaxed);
+            Some(Box::new(Live(Arc::clone(&l2))))
+        });
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let stop = Arc::new(AtomicBool::new(false));
+        let st = Arc::clone(&stop);
+        let t = std::thread::spawn(move || {
+            serve_tcp_on_until(&server, listener, &st, |s| s.accept_ws_mux())
+        });
+        let mut ch = crate::ConnectedChannel::connect_ws_mux(&addr, &addr).unwrap();
+        let method = crate::Method {
+            service: "test.Panics".into(),
+            method: "Say".into(),
+            kind: crate::RpcKind::Unary,
+        };
+        assert!(
+            ch.call_unary(&method, &crate::Metadata::default(), b"a")
+                .is_err()
+        );
+        wait("kept after it panicked", || {
+            live.load(Ordering::Relaxed) == 0
+        });
+        let t0 = std::time::Instant::now();
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap().unwrap();
+        assert!(t0.elapsed() < Duration::from_millis(1500), "waited for it");
     }
 
     /// A connection that started a call is past the deadline: it

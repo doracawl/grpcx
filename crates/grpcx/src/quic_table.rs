@@ -2,7 +2,9 @@
 // whether their address is validated.
 
 use alloc::collections::VecDeque;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 use grpcx_quic::ConnectionId;
 use std::collections::HashMap;
 
@@ -12,6 +14,8 @@ struct Conn {
     ids: [ConnectionId; 2],
     peer: core::net::SocketAddr,
     validated: bool,
+    /// Tells its task that it left the table.
+    dropped: Arc<AtomicBool>,
     /// What the admission check kept for it, dropped with it.
     _admitted: Option<crate::Admitted>,
 }
@@ -59,15 +63,16 @@ impl Table {
         self.unvalidated
     }
 
-    /// A new, unvalidated connection from `peer`, reached by the
-    /// client's `original` id and our `ours`; the oldest
-    /// unvalidated one goes if all their places are taken.
+    /// A new, unvalidated connection from `peer`, reached by `ids`
+    /// (the client's original one and ours); the oldest unvalidated
+    /// one goes if all their places are taken. `dropped` is set when
+    /// the new one leaves the table.
     pub(super) fn insert(
         &mut self,
-        original: ConnectionId,
-        ours: ConnectionId,
+        ids: [ConnectionId; 2],
         peer: core::net::SocketAddr,
         tx: grpcx_rt::Sender<Vec<u8>>,
+        dropped: Arc<AtomicBool>,
     ) -> u64 {
         while self.unvalidated >= self.max_unvalidated {
             let Some(old) = self.queue.pop_front() else {
@@ -79,7 +84,6 @@ impl Table {
         }
         let n = self.next;
         self.next += 1;
-        let ids = [original, ours];
         for k in ids {
             self.by_id.insert(k, n);
         }
@@ -88,6 +92,7 @@ impl Table {
             ids,
             peer,
             validated: false,
+            dropped,
             _admitted: None,
         };
         self.conns.insert(n, conn);
@@ -101,12 +106,14 @@ impl Table {
         n
     }
 
-    /// Drop connection `n`'s ids, its inbox with any queued
-    /// datagrams, and what the admission check kept for it.
+    /// Drop connection `n`'s ids, its inbox and what the admission
+    /// check kept for it, and tell its task, which could otherwise
+    /// still read the datagrams queued there.
     pub(super) fn remove(&mut self, n: u64) {
         let Some(c) = self.conns.remove(&n) else {
             return;
         };
+        c.dropped.store(true, Ordering::Release);
         for k in &c.ids {
             if self.by_id.get(k) == Some(&n) {
                 self.by_id.remove(k);
@@ -163,8 +170,7 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::sync::Arc;
-    use core::sync::atomic::{AtomicUsize, Ordering};
+    use core::sync::atomic::AtomicUsize;
 
     fn id(b: u8) -> ConnectionId {
         ConnectionId {
@@ -177,11 +183,15 @@ mod tests {
         ([192, 0, 2, 1], port).into()
     }
 
+    fn flag() -> Arc<AtomicBool> {
+        Arc::default()
+    }
+
     #[test]
     fn a_closed_inbox_releases_both_ids() {
         let mut t = Table::new(8);
         let (tx, rx) = grpcx_rt::channel(1);
-        t.insert(id(1), id(2), peer(1), tx);
+        t.insert([id(1), id(2)], peer(1), tx, flag());
         assert!(t.deliver(&id(2), b"x", None));
         assert!(t.deliver(&id(1), b"y", None)); // full inbox: dropped, still routed
         drop(rx);
@@ -214,7 +224,7 @@ mod tests {
         };
         let mut t = Table::new(8);
         let (tx, _rx) = grpcx_rt::channel(16);
-        let n = t.insert(id(1), id(2), peer(7), tx);
+        let n = t.insert([id(1), id(2)], peer(7), tx, flag());
         for _ in 0..3 {
             assert!(t.deliver(&id(1), b"initial", Some(&admit)));
         }
@@ -237,8 +247,10 @@ mod tests {
         let refuse = |_: core::net::SocketAddr| -> Option<crate::Admitted> { None };
         let mut t = Table::new(8);
         let (tx, rx) = grpcx_rt::channel(16);
-        t.insert(id(1), id(2), peer(1), tx);
+        let dropped = flag();
+        t.insert([id(1), id(2)], peer(1), tx, Arc::clone(&dropped));
         assert!(t.deliver(&id(2), b"handshake", Some(&refuse)));
+        assert!(dropped.load(Ordering::Acquire), "its task is told");
         assert_eq!((t.routes(), t.conns(), t.unvalidated()), (0, 0, 0));
         assert!(rx.try_recv().is_err(), "nothing reached the task");
         assert!(!t.deliver(&id(2), b"more", Some(&refuse)));
@@ -253,7 +265,7 @@ mod tests {
         let mut add = |t: &mut Table, b: u8| {
             let (tx, rx) = grpcx_rt::channel(16);
             inboxes.push(rx);
-            t.insert(id(b), id(b + 100), peer(b.into()), tx)
+            t.insert([id(b), id(b + 100)], peer(b.into()), tx, flag())
         };
         add(&mut t, 1);
         assert!(t.deliver(&id(101), b"validated", None));

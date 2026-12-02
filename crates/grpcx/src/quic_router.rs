@@ -21,6 +21,9 @@
 // then, not at the Initial, so a flood of Initials with forged
 // addresses never reaches it; until then a connection is one of
 // at most `MAX_UNVALIDATED`, the oldest dropped for a new one.
+//
+// What that flood can still do is keep real clients out: see
+// `MAX_UNVALIDATED`.
 
 use crate::RpcError;
 use alloc::sync::Arc;
@@ -36,10 +39,22 @@ use std::sync::Mutex;
 /// router holds at most this many and `MAX_UNVALIDATED` together.
 const MAX_CONNECTIONS: usize = 4096;
 /// Connections whose address is not validated yet, at most: past
-/// it the oldest is dropped for the new one, so forged Initials
-/// can take this many places but cannot keep a real client, which
-/// answers within a round trip, from getting through.
+/// it the oldest is dropped for the new one. A real client loses
+/// its place when this many newer Initials arrive before its
+/// answer does, so forged ones keep new clients out once they come
+/// faster than about `MAX_UNVALIDATED` per round trip plus the
+/// time its task waits to run (about 10000 a second at 100 ms).
+/// Connections already validated are not touched. The remedy, if
+/// that is ever needed, is a stateless Retry (RFC 9000 §8.1.2),
+/// which validates the address before anything is kept for it.
 const MAX_UNVALIDATED: usize = 1024;
+/// Tasks of connections no longer in the table that have not ended
+/// yet, at most; past it the router drops Initials. A dropped
+/// connection's task ends as soon as it runs, but a flood can drop
+/// connections faster than the runtime gets to their tasks, and
+/// each holds a connection's state until then. With it a router has
+/// at most `MAX_CONNECTIONS + 2 * MAX_UNVALIDATED` connection tasks.
+const MAX_LEAVING: usize = MAX_UNVALIDATED;
 /// Datagrams read before the router looks at its ended connections
 /// and its stop flag again: a socket that is never empty must not
 /// keep ended connections, and what the admission check counts for
@@ -76,8 +91,32 @@ pub(crate) struct Accepted {
     pub(crate) peer: core::net::SocketAddr,
     pub(crate) cid: ConnectionId,
     pub(crate) stop: Arc<AtomicBool>,
+    /// Set when the connection leaves the table. The inbox closes
+    /// then too, but still hands out what is queued in it.
+    pub(crate) dropped: Arc<AtomicBool>,
     pub(crate) rt: grpcx_rt::RtHandle,
     pub(crate) wakeups: Arc<AtomicU64>,
+}
+
+impl Accepted {
+    /// The router dropped this connection: its task is to end
+    /// without a word, above all without running the handshake.
+    pub(crate) fn is_dropped(&self) -> bool {
+        self.dropped.load(Ordering::Acquire)
+    }
+}
+
+/// Tells the router its connection's task ended, however it ended.
+struct Ending {
+    id: u64,
+    ended: Arc<Mutex<Vec<u64>>>,
+    _running: crate::live_tasks::Running,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.ended.lock().expect("ended list").push(self.id);
+    }
 }
 
 /// The routing key of a datagram's first packet, and whether
@@ -190,18 +229,21 @@ where
                 || !initial
                 || n < MIN_INITIAL_DATAGRAM
                 || table.validated() >= MAX_CONNECTIONS
+                || live.count().saturating_sub(table.conns()) >= MAX_LEAVING
             {
                 continue;
             }
             let cid =
                 grpcx_quic::random_cid().map_err(|_| RpcError::Transport("quic: no randomness"))?;
             let (tx, rx) = grpcx_rt::channel(INBOX_DEPTH);
+            let dropped = Arc::new(AtomicBool::new(false));
             let accepted = Accepted {
                 rx,
                 sock: Arc::clone(&sock),
                 peer: from,
                 cid,
                 stop: Arc::clone(&task_stop),
+                dropped: Arc::clone(&dropped),
                 rt: rt.handle(),
                 wakeups: Arc::clone(&stats.wakeups),
             };
@@ -209,13 +251,14 @@ where
                 continue;
             };
             let _ = tx.try_send(dg.to_vec());
-            let id = table.insert(key, cid, from, tx);
-            let (live, ended) = (Arc::clone(&live), Arc::clone(&ended));
-            live.enter();
+            let ending = Ending {
+                id: table.insert([key, cid], from, tx, dropped),
+                ended: Arc::clone(&ended),
+                _running: live.enter(),
+            };
             rt.spawn(async move {
+                let _ending = ending;
                 fut.await;
-                ended.lock().expect("ended list").push(id);
-                live.exit();
             });
         }
         stats.conns.store(table.conns(), Ordering::Relaxed);
@@ -307,3 +350,7 @@ pub(crate) use park::{park, wait_until};
 #[cfg(all(test, feature = "transport-wt"))]
 #[path = "quic_router_tests.rs"]
 mod wt_tests;
+
+#[cfg(all(test, feature = "transport-wt"))]
+#[path = "quic_flood_tests.rs"]
+mod flood_tests;

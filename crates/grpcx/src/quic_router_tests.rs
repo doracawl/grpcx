@@ -13,7 +13,7 @@ use grpcx_crypto::TlsConfig;
 use std::net::UdpSocket;
 use std::time::Instant;
 
-struct Echo;
+pub(super) struct Echo;
 
 impl Service for Echo {
     fn name(&self) -> &str {
@@ -24,7 +24,7 @@ impl Service for Echo {
     }
 }
 
-fn configs() -> (TlsConfig, TlsConfig) {
+pub(super) fn configs() -> (TlsConfig, TlsConfig) {
     let params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
     let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let cert = params.self_signed(&kp).unwrap();
@@ -47,13 +47,13 @@ fn garbage_initial(seed: u8) -> Vec<u8> {
 }
 
 /// A bound router socket and its address.
-fn bound() -> (UdpSocket, String) {
+pub(super) fn bound() -> (UdpSocket, String) {
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
     let addr = sock.local_addr().unwrap().to_string();
     (sock, addr)
 }
 
-fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
+pub(super) fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(secs);
     while !ok() {
         assert!(Instant::now() < end, "timed out waiting for {what}");
@@ -218,7 +218,7 @@ fn a_reset_call_leaves_no_state_behind() {
 
 /// Counts the connections an admission check let in and that have
 /// not ended yet.
-struct Live(Arc<AtomicUsize>);
+pub(super) struct Live(pub(super) Arc<AtomicUsize>);
 
 impl Drop for Live {
     fn drop(&mut self) {

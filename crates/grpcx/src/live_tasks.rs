@@ -1,6 +1,7 @@
 // The connection tasks a serve loop has running, so stopping it
 // can wait for them to end without polling.
 
+use alloc::sync::Arc;
 use core::time::Duration;
 use std::sync::{Condvar, Mutex};
 
@@ -10,17 +11,30 @@ pub(crate) struct LiveTasks {
     cv: Condvar,
 }
 
-impl LiveTasks {
-    pub(crate) fn enter(&self) {
-        *self.n.lock().expect("live tasks") += 1;
-    }
+/// One task, counted until this is dropped: a task that holds it is
+/// counted out however it ends, by a panic too.
+pub(crate) struct Running(Arc<LiveTasks>);
 
-    pub(crate) fn exit(&self) {
-        let mut n = self.n.lock().expect("live tasks");
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut n = self.0.n.lock().expect("live tasks");
         *n -= 1;
         if *n == 0 {
-            self.cv.notify_all();
+            self.0.cv.notify_all();
         }
+    }
+}
+
+impl LiveTasks {
+    pub(crate) fn enter(self: &Arc<Self>) -> Running {
+        *self.n.lock().expect("live tasks") += 1;
+        Running(Arc::clone(self))
+    }
+
+    /// Tasks that have not ended, run yet or not.
+    #[cfg(feature = "transport-h3")]
+    pub(crate) fn count(&self) -> usize {
+        *self.n.lock().expect("live tasks")
     }
 
     /// Block until no task runs, at most `max`.

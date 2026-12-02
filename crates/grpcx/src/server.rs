@@ -56,12 +56,14 @@ impl Server {
         self.max_connection_idle = idle;
     }
 
-    /// Check every new connection by its peer address before any of
-    /// its bytes is read, so before its TLS handshake starts.  The
-    /// listeners that run the check: h2c, h2 over TLS, tcp-mux (v1
-    /// and v2), ws-mux and ws-mux over TLS, at accept; h3 and
-    /// WebTransport (QUIC), once the client's address is validated.
-    /// UDS and shared memory have no peer address and never run it.
+    /// Check every new connection by its peer address.  The TCP
+    /// listeners (h2c, h2 over TLS, tcp-mux v1 and v2, ws-mux and
+    /// ws-mux over TLS) do it at accept, before any byte of the
+    /// connection is read and so before its TLS handshake starts.
+    /// The QUIC listeners (h3 and WebTransport) do it once the
+    /// client's address is validated, when the server has already
+    /// sent its first TLS flight.  UDS and shared memory have no
+    /// peer address and never run it.
     ///
     /// The source address of a client Initial is the sender's
     /// claim, and anyone can claim any address, so a QUIC
@@ -72,7 +74,13 @@ impl Server {
     /// connection is one of at most 1024 unvalidated ones per
     /// listener, kept apart from what the check counts: when they
     /// are all taken the oldest is dropped for the new one, and an
-    /// unvalidated one ends at its handshake timeout (10 s).
+    /// unvalidated one ends at its handshake timeout (10 s).  So a
+    /// flood of forged Initials does not reach the check, but it can
+    /// keep new clients out: one is dropped when 1024 newer Initials
+    /// arrive before its answer, which takes about 1024 of them per
+    /// round trip (plus the time its task waits to run).  Connections
+    /// already validated are not affected.  grpcx sends no stateless
+    /// Retry (RFC 9000 §8.1.2), which would be the remedy.
     ///
     /// `None` refuses the connection: a TCP connection is closed at
     /// once, a QUIC one is dropped without a word.  What `admit`
@@ -87,12 +95,14 @@ impl Server {
         self.admit = Some(alloc::sync::Arc::new(admit));
     }
 
-    /// Close a connection of the TCP serve loops (h2c, h2 over TLS,
-    /// tcp-mux v1, ws-mux, ws-mux over TLS) that has started no call `within`
-    /// of its accept, TLS and WebSocket handshakes included.  A
-    /// deadline of the connection's task, not a timer of its own.
-    /// `None` (default) keeps such connections until the idle
-    /// limit, if any.
+    /// Close a connection that has started no call `within` of its
+    /// accept (for QUIC, of its first Initial), its handshakes
+    /// included: on h2c, h2 over TLS, tcp-mux v1, ws-mux, ws-mux over
+    /// TLS, h3 and WebTransport, not on tcp-mux v2, UDS and shared
+    /// memory.  A QUIC client that answers keepalives is otherwise
+    /// never idle.  A deadline of the connection's task, not a timer
+    /// of its own.  `None` (default) keeps such connections until the
+    /// idle limit, if any.
     pub fn set_first_call_within(&mut self, within: Option<core::time::Duration>) {
         self.first_call_within = within;
     }
@@ -108,6 +118,7 @@ impl Server {
     }
 
     #[cfg(any(
+        feature = "transport-h3",
         feature = "transport-h2",
         feature = "transport-tcp-mux",
         feature = "transport-ws-mux"
