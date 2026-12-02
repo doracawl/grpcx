@@ -5,7 +5,6 @@ target-*/
 # Rust
 **/*.rs.bk
 **/Cargo.lock.bak
-/Cargo.lock
 
 # Node / TypeScript build artifacts
 node_modules/
