@@ -56,6 +56,7 @@ impl Server {
     /// [`listen_ws_mux_until`](Self::listen_ws_mux_until) on a
     /// listener the caller bound — bind port 0 and read
     /// `local_addr` first to know the address before serving.
+    /// The listener is switched to nonblocking mode.
     pub fn listen_ws_mux_on_until(
         &self,
         listener: std::net::TcpListener,

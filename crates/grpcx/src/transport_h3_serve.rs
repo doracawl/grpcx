@@ -97,7 +97,8 @@ impl Server {
 
     /// [`listen_h3_until`](Self::listen_h3_until) on a socket the
     /// caller bound — bind port 0 and read `local_addr` first to
-    /// know the address before serving.
+    /// know the address before serving. The socket is switched to
+    /// nonblocking mode.
     pub fn listen_h3_on_until(
         &self,
         sock: std::net::UdpSocket,
