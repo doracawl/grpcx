@@ -159,6 +159,12 @@ where
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _peer)) => {
+                let admitted = match server.admit_fn().map(|admit| admit(_peer)) {
+                    // dropping the stream closes it before a byte is read
+                    Some(None) => continue,
+                    Some(Some(a)) => Some(a),
+                    None => None,
+                };
                 let fd = stream.as_raw_fd();
                 let t = wrap(stream)?;
                 let conn = accept(server);
@@ -179,6 +185,7 @@ where
                 live.enter();
                 rt.spawn(async move {
                     drive_tcp_conn(t, conn, fd, server, task).await;
+                    drop(admitted);
                     live.exit();
                 });
                 // Re-poll immediately — accepts arrive in bursts.
@@ -266,5 +273,62 @@ mod tests {
             n.join().unwrap().unwrap();
         }
         assert!(parks <= 15, "{parks} listener wakes in 1 s");
+    }
+
+    struct Live(Arc<core::sync::atomic::AtomicUsize>);
+
+    impl Drop for Live {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    fn wait(what: &str, ok: impl Fn() -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !ok() {
+            assert!(std::time::Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A refused connection is closed before a byte is read; an
+    /// admitted one keeps what the check returned until it ends.
+    #[test]
+    fn the_admission_check_refuses_or_holds_a_connection() {
+        use core::sync::atomic::AtomicUsize;
+        use std::io::Read;
+        let live = Arc::new(AtomicUsize::new(0));
+        let open = Arc::new(AtomicBool::new(false));
+        let mut server = crate::Server::new();
+        let (l2, o2) = (Arc::clone(&live), Arc::clone(&open));
+        server.set_admit(move |peer| {
+            assert!(peer.ip().is_loopback());
+            if !o2.load(Ordering::Relaxed) {
+                return None;
+            }
+            l2.fetch_add(1, Ordering::Relaxed);
+            Some(Box::new(Live(Arc::clone(&l2))))
+        });
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let st = Arc::clone(&stop);
+        let t = std::thread::spawn(move || {
+            serve_tcp_on_until(&server, listener, &st, |s| s.accept_ws_mux())
+        });
+        let mut refused = std::net::TcpStream::connect(addr).unwrap();
+        refused
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        assert_eq!(refused.read(&mut [0u8; 16]).unwrap(), 0, "closed at once");
+        open.store(true, Ordering::Relaxed);
+        let held = std::net::TcpStream::connect(addr).unwrap();
+        wait("never admitted", || live.load(Ordering::Relaxed) == 1);
+        drop(held);
+        wait("kept after the connection ended", || {
+            live.load(Ordering::Relaxed) == 0
+        });
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap().unwrap();
     }
 }

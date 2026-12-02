@@ -4,6 +4,13 @@ use crate::{RpcError, Service, TransportKind};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+/// What a server's admission check keeps for a connection it lets
+/// in; dropped when the connection ends.
+pub type Admitted = Box<dyn core::any::Any + Send>;
+
+/// A server's admission check: see [`Server::set_admit`].
+pub type AdmitFn = dyn Fn(core::net::SocketAddr) -> Option<Admitted> + Send + Sync;
+
 /// Server-side dispatcher that owns a set of [`Service`]
 /// trait objects and accepts incoming connections.
 ///
@@ -26,6 +33,8 @@ pub struct Server {
     streaming: alloc::sync::Arc<Vec<Box<dyn crate::StreamingService>>>,
     /// Wakeups of parked connection tasks, all serve loops.
     wakeups: alloc::sync::Arc<core::sync::atomic::AtomicU64>,
+    /// See [`set_admit`](Self::set_admit).
+    admit: Option<alloc::sync::Arc<AdmitFn>>,
 }
 
 impl Server {
@@ -43,6 +52,28 @@ impl Server {
     /// re-establishes. `None` (default) keeps them forever.
     pub fn set_max_connection_idle(&mut self, idle: Option<core::time::Duration>) {
         self.max_connection_idle = idle;
+    }
+
+    /// Check every new connection of the TCP serve loops (h2c, h2
+    /// over TLS, tcp-mux, ws-mux, ws-mux over TLS) and the QUIC ones
+    /// (h3, WebTransport) by its peer address before any of its bytes
+    /// is read, so before its TLS handshake starts.  `None` refuses
+    /// it: a TCP connection is closed at once, a QUIC client Initial
+    /// is dropped without state.  What `admit` returns for a
+    /// connection it lets in is kept until that connection ends, so
+    /// dropping it can count the connection out.  `admit` runs on
+    /// the accepting thread: keep it short.
+    pub fn set_admit(
+        &mut self,
+        admit: impl Fn(core::net::SocketAddr) -> Option<Admitted> + Send + Sync + 'static,
+    ) {
+        self.admit = Some(alloc::sync::Arc::new(admit));
+    }
+
+    // read by the serve loops only
+    #[allow(dead_code)]
+    pub(crate) fn admit_fn(&self) -> Option<&AdmitFn> {
+        self.admit.as_deref()
     }
 
     // read by the serve loops only

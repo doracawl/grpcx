@@ -109,7 +109,7 @@ impl Server {
         tls: &TlsConfig,
         stop: &core::sync::atomic::AtomicBool,
     ) -> Result<(), RpcError> {
-        crate::quic_router::serve(sock, stop, self.wakeup_counter(), |a| {
+        crate::quic_router::serve(sock, stop, self.wakeup_counter(), self.admit_fn(), |a| {
             let conn = self.accept_h3_with_cid(tls, a.cid).ok()?;
             Some(drive_h3_conn(conn, a, self.clone()))
         })

@@ -79,6 +79,13 @@ pipelines or the v2 wire pipelines transparently.
   of their caps.
 - `StreamRx::closed`: waits for the peer to end its direction or the
   call to fail without taking a message.
+- `Server::set_admit`: a check of every new connection's peer address
+  on the TCP serve loops and the QUIC ones (h3, WebTransport), run
+  before any of its bytes is read and so before its TLS handshake. A
+  refused TCP connection is closed at once, a refused client Initial
+  dropped without state; the value returned for an admitted connection
+  (`Admitted`) is dropped when the connection ends, so a server can
+  count connections per source and handshakes per minute.
 
 ### Fixed (streaming)
 - A plain call on a windowed ws-mux link for a service the server does

@@ -237,7 +237,7 @@ where
     F: Fn() -> H,
 {
     let wakeups = alloc::sync::Arc::default();
-    serve_wt_counted(addr, tls, path, stop, &wakeups, new_handler)
+    serve_wt_counted(addr, tls, path, stop, &wakeups, None, new_handler)
 }
 
 /// [`serve_wt_until`] counting task wakeups into `wakeups`.
@@ -247,13 +247,15 @@ pub(crate) fn serve_wt_counted<H, F>(
     path: &str,
     stop: &AtomicBool,
     wakeups: &alloc::sync::Arc<core::sync::atomic::AtomicU64>,
+    admit: Option<&crate::AdmitFn>,
     new_handler: F,
 ) -> Result<(), RpcError>
 where
     H: WtHandler,
     F: Fn() -> H,
 {
-    crate::quic_router::serve(crate::quic_router::bind_udp(addr)?, stop, wakeups, |a| {
+    let sock = crate::quic_router::bind_udp(addr)?;
+    crate::quic_router::serve(sock, stop, wakeups, admit, |a| {
         let c = WtConn::new(tls, a.cid, path.as_bytes(), new_handler()).ok()?;
         Some(drive_wt_conn(c, a))
     })

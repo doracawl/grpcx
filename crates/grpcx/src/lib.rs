@@ -115,7 +115,7 @@ pub use mux::{
     MUX_DATA, MUX_END_STREAM, MUX_HEADERS, MUX_TRAILERS, MUX_WINDOW, WS_MUX_WINDOW_PROTOCOL,
     decode_header_list, decode_mux_frame, encode_header_list, encode_mux_frame,
 };
-pub use server::Server;
+pub use server::{AdmitFn, Admitted, Server};
 pub use status::{Status, StatusCode};
 #[cfg(any(feature = "transport-h3", feature = "transport-ws-mux"))]
 pub use stream::{

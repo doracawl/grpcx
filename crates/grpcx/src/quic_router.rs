@@ -83,13 +83,15 @@ pub(crate) fn route_key(dg: &[u8]) -> Option<(ConnectionId, bool)> {
 }
 
 /// Route datagrams arriving on `sock` until `stop` flips true.
-/// `start` turns a new connection into its task (or `None` to
-/// refuse it); tasks run on a `grpcx_rt::Runtime`.
-/// Task wakeups count into `wakeups`.
+/// `admit` (the server's check) may refuse a new connection by its
+/// peer address before anything is made for it; `start` turns an
+/// admitted one into its task (or `None` to refuse it); tasks run
+/// on a `grpcx_rt::Runtime`. Task wakeups count into `wakeups`.
 pub(crate) fn serve<F, Fut>(
     sock: std::net::UdpSocket,
     stop: &AtomicBool,
     wakeups: &Arc<AtomicU64>,
+    admit: Option<&crate::AdmitFn>,
     start: F,
 ) -> Result<(), RpcError>
 where
@@ -100,7 +102,7 @@ where
         wakeups: Arc::clone(wakeups),
         ..RouterStats::default()
     };
-    serve_with(sock, stop, &stats, start)
+    serve_with(sock, stop, &stats, admit, start)
 }
 
 pub(crate) fn bind_udp(addr: &str) -> Result<std::net::UdpSocket, RpcError> {
@@ -111,6 +113,7 @@ pub(crate) fn serve_with<F, Fut>(
     sock: std::net::UdpSocket,
     stop: &AtomicBool,
     stats: &RouterStats,
+    admit: Option<&crate::AdmitFn>,
     mut start: F,
 ) -> Result<(), RpcError>
 where
@@ -164,6 +167,11 @@ where
             {
                 continue;
             }
+            let admitted = match admit.map(|admit| admit(from)) {
+                Some(None) => continue,
+                Some(Some(a)) => Some(a),
+                None => None,
+            };
             let cid =
                 grpcx_quic::random_cid().map_err(|_| RpcError::Transport("quic: no randomness"))?;
             let (tx, rx) = grpcx_rt::channel(INBOX_DEPTH);
@@ -187,6 +195,7 @@ where
             live.enter();
             rt.spawn(async move {
                 fut.await;
+                drop(admitted);
                 ended.lock().expect("ended list").push(id);
                 live.exit();
             });

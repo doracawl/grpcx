@@ -71,7 +71,7 @@ fn ended_tasks_leave_the_table_without_further_datagrams() {
     let router = std::thread::spawn(move || {
         // each task ends after its first datagram, like a
         // connection that closed
-        serve_with(a2, &st2, &s2, |a| {
+        serve_with(a2, &st2, &s2, None, |a| {
             n2.fetch_add(1, Ordering::Relaxed);
             Some(async move {
                 let _ = a.rx.recv().await;
@@ -106,7 +106,7 @@ fn garbage_initials_time_out_and_a_real_client_still_gets_in() {
     let router = std::thread::spawn(move || {
         let mut server = Server::new();
         server.register(Box::new(Echo));
-        serve_with(a2, &st2, &s2, |a| {
+        serve_with(a2, &st2, &s2, None, |a| {
             let mut conn = server.accept_h3_with_cid(&server_tls, a.cid).ok()?;
             conn.set_handshake_timeout_us(300_000);
             let server = server.clone();
@@ -214,4 +214,66 @@ fn a_reset_call_leaves_no_state_behind() {
     run(&mut c, &mut s, &mut to_s, 6);
     assert_eq!(s.handler_mut().calls_len(), 0);
     assert_eq!(s.session_streams(), 0);
+}
+
+/// Counts the connections an admission check let in and that have
+/// not ended yet.
+struct Live(Arc<AtomicUsize>);
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn a_refused_initial_makes_no_connection_and_an_admitted_one_is_counted_out() {
+    let (sock, addr) = bound();
+    let stats = Arc::new(RouterStats::default());
+    let stop = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicUsize::new(0));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let live = Arc::new(AtomicUsize::new(0));
+    let (s2, a2, st2) = (stats.clone(), sock, stop.clone());
+    let (n2, q2, l2) = (started.clone(), asked.clone(), live.clone());
+    let router = std::thread::spawn(move || {
+        // the first 5 connections get in, every later one is refused
+        let admit = move |_: core::net::SocketAddr| -> Option<crate::Admitted> {
+            if q2.fetch_add(1, Ordering::Relaxed) >= 5 {
+                return None;
+            }
+            l2.fetch_add(1, Ordering::Relaxed);
+            Some(Box::new(Live(Arc::clone(&l2))))
+        };
+        serve_with(a2, &st2, &s2, Some(&admit), |a| {
+            n2.fetch_add(1, Ordering::Relaxed);
+            Some(async move {
+                let _ = a.rx.recv().await;
+            })
+        })
+        .unwrap();
+    });
+    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+    wait_for("the check to see 20 connections", 10, || {
+        for i in 0..20u8 {
+            client.send_to(&garbage_initial(i + 1), &addr).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        asked.load(Ordering::Relaxed) >= 20
+    });
+    assert_eq!(
+        started.load(Ordering::Relaxed),
+        5,
+        "only admitted ones start"
+    );
+    // each task ends after its first datagram: what the check kept
+    // for it is dropped with it
+    wait_for("the admitted to end", 5, || {
+        live.load(Ordering::Relaxed) == 0
+    });
+    wait_for("the table to empty", 5, || {
+        stats.conns.load(Ordering::Relaxed) == 0
+    });
+    stop.store(true, Ordering::Relaxed);
+    router.join().unwrap();
 }

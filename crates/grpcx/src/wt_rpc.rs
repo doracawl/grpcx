@@ -237,9 +237,16 @@ impl Server {
         tls: &TlsConfig,
         stop: &core::sync::atomic::AtomicBool,
     ) -> Result<(), RpcError> {
-        serve_wt_counted(addr, tls, WT_RPC_PATH, stop, self.wakeup_counter(), || {
-            RpcOverWt::new(self.clone())
-        })
+        let admit = self.admit_fn();
+        serve_wt_counted(
+            addr,
+            tls,
+            WT_RPC_PATH,
+            stop,
+            self.wakeup_counter(),
+            admit,
+            || RpcOverWt::new(self.clone()),
+        )
     }
 
     /// [`listen_wt_until`](Self::listen_wt_until) without a
