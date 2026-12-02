@@ -18,6 +18,7 @@ use crate::varint::MAX_VARINT;
 use crate::wire::{ack_frame_from_ranges, build_long_packet, parse_long_packet, peek_long_header};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use grpcx_crypto::quic_handshake::QuicSpace;
 
 /// CRYPTO bytes per handshake-plane packet: keeps every
 /// datagram under the 1200-byte floor with header, ACK and tag.
@@ -293,8 +294,13 @@ impl Connection {
         )
         .map_err(|_| Error::CryptoBufferExceeded)?;
         if !in_order.is_empty() {
+            let space = match level {
+                Level::Initial => QuicSpace::Initial,
+                Level::Handshake => QuicSpace::Handshake,
+                Level::OneRtt => QuicSpace::ApplicationData,
+            };
             self.endpoint
-                .read_hs(&in_order)
+                .read_hs_in_space(&in_order, space)
                 .map_err(|_| Error::BadCrypto)?;
         }
         Ok(())

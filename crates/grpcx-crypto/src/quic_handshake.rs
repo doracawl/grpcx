@@ -20,6 +20,9 @@ use alloc::vec::Vec;
 use rustls::pki_types::ServerName;
 use rustls::quic;
 
+/// QUIC packet number space a CRYPTO frame arrived in, re-exported
+/// from rustls.
+pub use rustls::quic::Space as QuicSpace;
 /// QUIC protocol version, re-exported from rustls.
 pub use rustls::quic::Version as QuicVersion;
 
@@ -176,8 +179,25 @@ impl QuicEndpoint {
     }
 
     /// Feed inbound handshake bytes (the contents of a peer's
-    /// CRYPTO frame) into the TLS state machine.
+    /// CRYPTO frame) received in packet number space `space` into the
+    /// TLS state machine.  A handshake message split across two spaces
+    /// fails the handshake.
+    pub fn read_hs_in_space(&mut self, bytes: &[u8], space: QuicSpace) -> Result<(), TlsError> {
+        match &mut self.inner {
+            ConnInner::Client(c) => c.read_hs_in_space(bytes, space),
+            ConnInner::Server(c) => c.read_hs_in_space(bytes, space),
+        }
+        .map_err(tls_impl::map_rustls_error)
+    }
+
+    /// Feed inbound handshake bytes without saying their packet number
+    /// space, so a message split across spaces goes unnoticed.
+    #[deprecated(
+        since = "1.4.0",
+        note = "use `read_hs_in_space`, which checks handshake message alignment"
+    )]
     pub fn read_hs(&mut self, bytes: &[u8]) -> Result<(), TlsError> {
+        #[allow(deprecated)]
         match &mut self.inner {
             ConnInner::Client(c) => c.read_hs(bytes),
             ConnInner::Server(c) => c.read_hs(bytes),

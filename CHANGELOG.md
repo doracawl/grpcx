@@ -979,6 +979,17 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   bytes, to send before a connection's write side ends; and
   `TlsConnection::peer_closed()` — whether the peer's `close_notify`
   arrived among the bytes decrypted so far.
+- `QuicEndpoint::read_hs_in_space(bytes, space)` and `QuicSpace` — feed
+  CRYPTO bytes with the packet number space they arrived in; a
+  handshake message split across two spaces fails the handshake.
+  `grpcx-quic` uses it for every CRYPTO frame.
+
+### Changed
+- Requires rustls 0.23.47 or later.
+
+### Deprecated
+- `QuicEndpoint::read_hs` — it cannot check that a handshake message
+  stays within one packet number space; use `read_hs_in_space`.
 
 ---
 

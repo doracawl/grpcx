@@ -75,7 +75,7 @@ base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 # Retire-when condition: (external cryptographer review window opens AND self-impl
 # passes BoGo + NIST CAVP). `ring` is the crypto provider; `std` is
 # required by rustls itself.
-rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+rustls = { version = "0.23.47", default-features = false, features = ["std", "ring"] }
 # Same exception as rustls — direct dep here because `grpcx-crypto`
 # names ring's AEAD / digest / HMAC / HKDF primitives at the wrapper
 # trait impl level (rustls's public surface is TLS-shaped, not a
