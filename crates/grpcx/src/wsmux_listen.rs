@@ -53,6 +53,18 @@ impl Server {
         crate::transport_common::serve_tcp_until(self, addr, stop, |s| s.accept_ws_mux())
     }
 
+    /// [`listen_ws_mux_until`](Self::listen_ws_mux_until) on a
+    /// listener the caller bound — bind port 0 and read
+    /// `local_addr` first to know the address before serving.
+    /// The listener is switched to nonblocking mode.
+    pub fn listen_ws_mux_on_until(
+        &self,
+        listener: std::net::TcpListener,
+        stop: &core::sync::atomic::AtomicBool,
+    ) -> Result<(), RpcError> {
+        crate::transport_common::serve_tcp_on_until(self, listener, stop, |s| s.accept_ws_mux())
+    }
+
     /// [`listen_ws_mux_until`](Self::listen_ws_mux_until)
     /// without a stop flag — serves forever.
     pub fn listen_ws_mux(&self, addr: &str) -> Result<(), RpcError> {
@@ -73,7 +85,7 @@ impl Server {
     ) -> Result<(), RpcError> {
         crate::transport_common::serve_tcp_until_with(
             self,
-            addr,
+            crate::transport_common::bind_tcp(addr)?,
             stop,
             |s| s.accept_ws_mux(),
             |stream| crate::TlsTransport::accept_stream(stream, tls),

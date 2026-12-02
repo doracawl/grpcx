@@ -248,7 +248,7 @@ where
     H: WtHandler,
     F: Fn() -> H,
 {
-    crate::quic_router::serve(addr, stop, wakeups, |a| {
+    crate::quic_router::serve(crate::quic_router::bind_udp(addr)?, stop, wakeups, |a| {
         let c = WtConn::new(tls, a.cid, path.as_bytes(), new_handler()).ok()?;
         Some(drive_wt_conn(c, a))
     })

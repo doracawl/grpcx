@@ -10,11 +10,14 @@ mod streaming_common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use grpcx::{Liveness, Metadata, Method, RpcError, RpcKind, StatusCode};
 use streaming_common::plain::PLAIN;
-use streaming_common::{Fixture, Kind, echo_once, method, settle};
+use streaming_common::stuck::stuck_peer;
+use streaming_common::wait::{settle, started};
+use streaming_common::{Fixture, Kind, echo_once, method};
 
 /// Largest number of 1 KiB messages a stalled call may let its
 /// sender queue: the sender's queue, its transport buffers and
@@ -138,6 +141,8 @@ fn stalled_server_reader(kind: Kind) {
         }
         tx.close();
     });
+    // a quiet spell before the first send would read as a stall
+    started("the sender", || sent.load(Ordering::Relaxed));
     let stalled = settle(Duration::from_millis(500), Duration::from_secs(20), || {
         sent.load(Ordering::Relaxed)
     });
@@ -152,11 +157,11 @@ fn stalled_server_reader(kind: Kind) {
     for _ in 0..20 {
         echo_once(&ch).unwrap();
     }
-    assert_eq!(
-        sent.load(Ordering::Relaxed),
-        held,
-        "the echo calls gave the held stream credit"
-    );
+    // settled, so credit the echoes leaked is used before the reading
+    let after = settle(Duration::from_millis(500), Duration::from_secs(20), || {
+        sent.load(Ordering::Relaxed)
+    });
+    assert_eq!(after, held, "the echo calls gave the held stream credit");
     f.state.gate.notify();
     sender.join().unwrap();
     assert_eq!(rx.blocking_recv().unwrap().unwrap(), b"20000");
@@ -178,16 +183,9 @@ fn stalled_client_reader(kind: Kind) {
     let f = Fixture::start(kind);
     let ch = f.connect(None);
     let (_tx, rx) = ch.open(&method("Flood"), &Metadata::default()).unwrap();
-    // a starved handler may not have sent yet, and a quiet spell
-    // before its first send would read as a stall
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while f.state.flood_sent.load(Ordering::Relaxed) == 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the flood handler never sent"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    started("the flood handler", || {
+        f.state.flood_sent.load(Ordering::Relaxed)
+    });
     let stalled = settle(Duration::from_millis(500), Duration::from_secs(20), || {
         f.state.flood_sent.load(Ordering::Relaxed)
     });
@@ -201,11 +199,10 @@ fn stalled_client_reader(kind: Kind) {
     for _ in 0..20 {
         echo_once(&ch).unwrap();
     }
-    assert_eq!(
-        f.state.flood_sent.load(Ordering::Relaxed),
-        held,
-        "the echo calls gave the flood credit"
-    );
+    let after = settle(Duration::from_millis(500), Duration::from_secs(20), || {
+        f.state.flood_sent.load(Ordering::Relaxed)
+    });
+    assert_eq!(after, held, "the echo calls gave the flood credit");
     // reading frees the flood again; a flood that never runs must
     // fail here, not hang
     let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -215,10 +212,14 @@ fn stalled_client_reader(kind: Kind) {
         }
         done_tx.send(()).unwrap();
     });
-    done_rx
-        .recv_timeout(Duration::from_secs(20))
-        .expect("the flood did not resume after reading");
-    reader.join().unwrap();
+    match done_rx.recv_timeout(Duration::from_secs(20)) {
+        Ok(()) => reader.join().unwrap(),
+        // the reader dropped its sender by panicking: report that
+        Err(RecvTimeoutError::Disconnected) => {
+            std::panic::resume_unwind(reader.join().unwrap_err())
+        }
+        Err(RecvTimeoutError::Timeout) => panic!("the flood did not resume after reading"),
+    }
     assert!(f.state.flood_sent.load(Ordering::Relaxed) > held);
 }
 
@@ -292,78 +293,57 @@ fn plain_call_collects_within_a_cap() {
     }
 }
 
-/// A raw ws-mux client that opens `calls` Flood calls (on a
-/// windowed link when `windowed`) and then never reads.
-fn stuck_peer(addr: &str, calls: u32, windowed: bool) -> std::net::TcpStream {
-    use std::io::{Read, Write};
-    let mut s = std::net::TcpStream::connect(addr).unwrap();
-    let hs = grpcx_ws::Handshake {
-        request_key: "dGhlIHNhbXBsZSBub25jZQ==".into(),
-        subprotocols: if windowed {
-            vec![grpcx::WS_MUX_WINDOW_PROTOCOL.into()]
-        } else {
-            Vec::new()
-        },
-        ..grpcx_ws::Handshake::default()
-    };
-    let req = grpcx_ws::perform_client_handshake_request(addr, "/grpcx-ws-mux", &hs);
-    s.write_all(req.as_bytes()).unwrap();
-    let mut head = Vec::new();
-    let mut b = [0u8; 1];
-    while !head.ends_with(b"\r\n\r\n") {
-        s.read_exact(&mut b).unwrap();
-        head.push(b[0]);
-    }
-    let h = grpcx::encode_request_headers(
-        streaming_common::SERVICE,
-        "Flood",
-        "loopback",
-        &Metadata::default(),
-    );
-    for i in 0..calls {
-        let f = grpcx::encode_mux_frame(
-            2 * i + 1,
-            grpcx::MUX_HEADERS,
-            false,
-            &grpcx::encode_header_list(&h),
-        );
-        let mut wire = Vec::new();
-        grpcx_ws::encode_frame(
-            &grpcx_ws::Frame {
-                fin: true,
-                rsv1: false,
-                rsv2: false,
-                rsv3: false,
-                opcode: grpcx_ws::Opcode::Binary,
-                mask: Some([1, 2, 3, 4]),
-                payload: f,
-            },
-            &mut wire,
-        );
-        s.write_all(&wire).unwrap();
-    }
-    s
-}
-
 /// Peers that stop reading while the server has megabytes for
 /// them, more of them than the server has worker threads, park
-/// their connections instead of occupying the workers: another
-/// client's calls keep their usual latency.
+/// their connections instead of occupying the workers. A worker
+/// held by a full socket can only be freed by giving up on that
+/// socket, which closes the connection and fails its handlers;
+/// so once another client's calls complete, every stuck
+/// connection must still be open, which no host speed can fake.
+/// The send-stall limit is off so that no connection is closed
+/// on purpose.
 #[test]
 fn stuck_peers_do_not_stall_the_server() {
-    let f = Fixture::start(Kind::WsMux);
-    let ch = f.connect(None);
+    let f = Fixture::start_with(Kind::WsMux, |s| s.set_max_send_stall(Duration::MAX));
+    let ch = Arc::new(f.connect(None));
     let stuck: Vec<_> = (0..12).map(|_| stuck_peer(&f.addr, 32, true)).collect();
+    let sent = || f.state.flood_sent.load(Ordering::Relaxed);
+    let failed = || f.state.handler_errors.load(Ordering::Relaxed);
+    started("the flood handlers", sent);
     // let the server fill their sockets
-    settle(Duration::from_millis(500), Duration::from_secs(20), || {
-        f.state.flood_sent.load(Ordering::Relaxed)
+    settle(Duration::from_millis(500), Duration::from_secs(20), sent);
+    // the bound only keeps a hang from lasting forever; the
+    // verdict is the open connections below
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let c2 = Arc::clone(&ch);
+    let echoes = std::thread::spawn(move || {
+        for _ in 0..20 {
+            echo_once(&c2).unwrap();
+        }
+        done_tx.send(()).unwrap();
     });
-    let t0 = std::time::Instant::now();
-    for _ in 0..20 {
-        echo_once(&ch).unwrap();
+    match done_rx.recv_timeout(Duration::from_secs(60)) {
+        Ok(()) => echoes.join().unwrap(),
+        Err(RecvTimeoutError::Disconnected) => {
+            std::panic::resume_unwind(echoes.join().unwrap_err())
+        }
+        Err(RecvTimeoutError::Timeout) => panic!("20 echoes did not finish in 60 s"),
     }
-    let took = t0.elapsed();
-    assert!(took < Duration::from_secs(1), "20 echoes took {took:?}");
+    // a quiet spell can be a scheduling pause short of full
+    // sockets; a second one makes the window below start parked
+    settle(Duration::from_millis(500), Duration::from_secs(20), sent);
+    // this bound proves the parked connections wait for their
+    // sockets instead of polling on a timer; the open connections
+    // are what show they held no worker
+    let w0 = f.server.connection_wakeups();
+    std::thread::sleep(Duration::from_secs(1));
+    let wakes = f.server.connection_wakeups() - w0;
+    assert!(wakes <= 5, "{wakes} connection wakeups in 1 s while parked");
+    assert_eq!(
+        failed(),
+        0,
+        "the server closed stuck connections to serve the others"
+    );
     drop(stuck);
 }
 

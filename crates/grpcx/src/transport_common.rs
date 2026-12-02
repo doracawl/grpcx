@@ -253,31 +253,6 @@ impl crate::Channel {
     }
 }
 
-/// The caller's per-call deadline, parsed once from the
-/// request metadata's `grpc-timeout` (gRPC semantics:
-/// counted from call start, connection establishment
-/// included; no header = no deadline). Checked each drive
-/// cycle by the blocking facades — expiry is a CALL
-/// verdict (`Status(DEADLINE_EXCEEDED)`), never a link
-/// verdict: the connection stays usable.
-pub(crate) struct CallDeadline(Option<std::time::Instant>);
-
-impl CallDeadline {
-    pub(crate) fn from_metadata(meta: &Metadata) -> Self {
-        CallDeadline(crate::grpc_timeout_of(meta).map(|d| std::time::Instant::now() + d))
-    }
-
-    pub(crate) fn check(&self) -> Result<(), RpcError> {
-        match self.0 {
-            Some(d) if std::time::Instant::now() >= d => Err(RpcError::Status(crate::Status {
-                code: crate::StatusCode::DeadlineExceeded,
-                message: alloc::string::String::from("deadline exceeded"),
-            })),
-            _ => Ok(()),
-        }
-    }
-}
-
 /// One pump-send-recv cycle. Returns the updated idle
 /// counter (it only drives the spin-then-park policy —
 /// link death is the TRANSPORT's verdict now, surfacing as
@@ -545,6 +520,10 @@ pub fn call_bidi(
     Err(RpcError::TransportUnavailable)
 }
 
+#[path = "call_deadline.rs"]
+mod call_deadline;
+pub(crate) use call_deadline::CallDeadline;
+
 #[path = "connected_channel.rs"]
 mod connected_channel;
 pub use connected_channel::ConnectedChannel;
@@ -560,11 +539,13 @@ pub use tcp_transport::TcpTransport;
 ))]
 #[path = "tcp_serve.rs"]
 mod tcp_serve;
-#[cfg(feature = "transport-h2-tls")]
-pub(crate) use tcp_serve::serve_tcp_until_with;
+#[cfg(feature = "transport-ws-mux")]
+pub(crate) use tcp_serve::serve_tcp_on_until;
 #[cfg(any(
     feature = "transport-h2",
     feature = "transport-tcp-mux",
     feature = "transport-ws-mux"
 ))]
 pub(crate) use tcp_serve::{TcpServeConn, serve_tcp_until};
+#[cfg(feature = "transport-h2-tls")]
+pub(crate) use tcp_serve::{bind_tcp, serve_tcp_until_with};

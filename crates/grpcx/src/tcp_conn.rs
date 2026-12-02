@@ -214,8 +214,11 @@ fn serve_round<C: TcpServeConn, T: DatagramTransport>(
     } else {
         conn.tick()?;
     }
-    // bytes leaving the backlog are progress too
-    progressed |= backlog < before;
+    // bytes leaving the backlog are progress too, also those the
+    // socket took while the task was parked: a round that sees only
+    // those resets the stall clock, and parking after it would leave
+    // a full backlog with no deadline
+    progressed |= backlog < before || before < prev_backlog;
     Ok(Round {
         progressed,
         backlog,

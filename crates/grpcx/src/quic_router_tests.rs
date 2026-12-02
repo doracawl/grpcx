@@ -46,9 +46,11 @@ fn garbage_initial(seed: u8) -> Vec<u8> {
     d
 }
 
-fn free_addr() -> String {
-    let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
-    probe.local_addr().unwrap().to_string()
+/// A bound router socket and its address.
+fn bound() -> (UdpSocket, String) {
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = sock.local_addr().unwrap().to_string();
+    (sock, addr)
 }
 
 fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
@@ -61,15 +63,15 @@ fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
 
 #[test]
 fn ended_tasks_leave_the_table_without_further_datagrams() {
-    let addr = free_addr();
+    let (sock, addr) = bound();
     let stats = Arc::new(RouterStats::default());
     let stop = Arc::new(AtomicBool::new(false));
     let started = Arc::new(AtomicUsize::new(0));
-    let (s2, a2, st2, n2) = (stats.clone(), addr.clone(), stop.clone(), started.clone());
+    let (s2, a2, st2, n2) = (stats.clone(), sock, stop.clone(), started.clone());
     let router = std::thread::spawn(move || {
         // each task ends after its first datagram, like a
         // connection that closed
-        serve_with(&a2, &st2, &s2, |a| {
+        serve_with(a2, &st2, &s2, |a| {
             n2.fetch_add(1, Ordering::Relaxed);
             Some(async move {
                 let _ = a.rx.recv().await;
@@ -96,15 +98,15 @@ fn ended_tasks_leave_the_table_without_further_datagrams() {
 
 #[test]
 fn garbage_initials_time_out_and_a_real_client_still_gets_in() {
-    let addr = free_addr();
+    let (sock, addr) = bound();
     let (client_tls, server_tls) = configs();
     let stats = Arc::new(RouterStats::default());
     let stop = Arc::new(AtomicBool::new(false));
-    let (s2, a2, st2) = (stats.clone(), addr.clone(), stop.clone());
+    let (s2, a2, st2) = (stats.clone(), sock, stop.clone());
     let router = std::thread::spawn(move || {
         let mut server = Server::new();
         server.register(Box::new(Echo));
-        serve_with(&a2, &st2, &s2, |a| {
+        serve_with(a2, &st2, &s2, |a| {
             let mut conn = server.accept_h3_with_cid(&server_tls, a.cid).ok()?;
             conn.set_handshake_timeout_us(300_000);
             let server = server.clone();

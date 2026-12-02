@@ -50,6 +50,9 @@ pipelines or the v2 wire pipelines transparently.
   the limit over continuation frames), both with `PayloadTooLarge`.
 - `Server::connection_wakeups`, `Server::set_max_send_stall`; example
   `stream_soak`.
+- `Server::listen_ws_mux_on_until` and `Server::listen_h3_on_until`
+  serve on a listener or socket the caller bound, so a server on port
+  0 has a known address before it starts.
 
 ### Fixed (WebTransport)
 - WebKit on macOS (27.2, the engine Safari uses) opens WebTransport
@@ -93,7 +96,10 @@ pipelines or the v2 wire pipelines transparently.
   stays above the limit while the socket takes none of it for 30 s
   (`Server::set_max_send_stall`) is closed, so a peer that neither
   reads nor writes no longer holds it; a peer that reads slowly stays
-  connected.
+  connected. Bytes the socket takes while the connection is parked
+  restart that 30 s instead of clearing it, so such a connection is
+  still closed when the socket then takes nothing more (it used to
+  park with no deadline and stay open).
 - With link liveness on, a ws-mux connection (client or server)
   waiting for its upgrade parks until the liveness deadline instead of
   waking every millisecond: no keepalive probe goes out before the

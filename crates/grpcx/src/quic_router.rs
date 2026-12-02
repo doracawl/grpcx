@@ -82,12 +82,12 @@ pub(crate) fn route_key(dg: &[u8]) -> Option<(ConnectionId, bool)> {
     ))
 }
 
-/// Bind `addr` and route datagrams until `stop` flips true.
+/// Route datagrams arriving on `sock` until `stop` flips true.
 /// `start` turns a new connection into its task (or `None` to
 /// refuse it); tasks run on a `grpcx_rt::Runtime`.
 /// Task wakeups count into `wakeups`.
 pub(crate) fn serve<F, Fut>(
-    addr: &str,
+    sock: std::net::UdpSocket,
     stop: &AtomicBool,
     wakeups: &Arc<AtomicU64>,
     start: F,
@@ -100,11 +100,15 @@ where
         wakeups: Arc::clone(wakeups),
         ..RouterStats::default()
     };
-    serve_with(addr, stop, &stats, start)
+    serve_with(sock, stop, &stats, start)
+}
+
+pub(crate) fn bind_udp(addr: &str) -> Result<std::net::UdpSocket, RpcError> {
+    std::net::UdpSocket::bind(addr).map_err(|_| RpcError::Transport("udp: bind failed"))
 }
 
 pub(crate) fn serve_with<F, Fut>(
-    addr: &str,
+    sock: std::net::UdpSocket,
     stop: &AtomicBool,
     stats: &RouterStats,
     mut start: F,
@@ -113,8 +117,6 @@ where
     F: FnMut(Accepted) -> Option<Fut>,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    let sock =
-        std::net::UdpSocket::bind(addr).map_err(|_| RpcError::Transport("udp: bind failed"))?;
     sock.set_nonblocking(true)
         .map_err(|_| RpcError::Transport("udp: nonblocking failed"))?;
     let workers = std::thread::available_parallelism()
