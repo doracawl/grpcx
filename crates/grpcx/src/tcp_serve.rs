@@ -72,7 +72,21 @@ pub(crate) fn serve_tcp_until<C: TcpServeConn + Send + 'static>(
     stop: &AtomicBool,
     accept: impl Fn(&crate::Server) -> C,
 ) -> Result<(), RpcError> {
-    serve_tcp_until_with(server, addr, stop, accept, TcpTransport::from_stream)
+    serve_tcp_on_until(server, bind_tcp(addr)?, stop, accept)
+}
+
+/// [`serve_tcp_until`] on a listener the caller bound.
+pub(crate) fn serve_tcp_on_until<C: TcpServeConn + Send + 'static>(
+    server: &crate::Server,
+    listener: std::net::TcpListener,
+    stop: &AtomicBool,
+    accept: impl Fn(&crate::Server) -> C,
+) -> Result<(), RpcError> {
+    serve_tcp_until_with(server, listener, stop, accept, TcpTransport::from_stream)
+}
+
+pub(crate) fn bind_tcp(addr: &str) -> Result<std::net::TcpListener, RpcError> {
+    std::net::TcpListener::bind(addr).map_err(|_| RpcError::Transport("tcp: bind failed"))
 }
 
 /// Longest the listener parks with no connection attempt: it
@@ -100,7 +114,7 @@ fn listen_parks(id: std::thread::ThreadId, add: u64) -> u64 {
     e.1
 }
 
-/// Bind a TCP listener and serve until `stop` flips. `wrap`
+/// Serve on a bound TCP listener until `stop` flips. `wrap`
 /// builds the per-connection transport from the accepted stream
 /// (bare TCP, or the TLS middleware); the connection fd is
 /// taken from the stream BEFORE wrapping, so the
@@ -109,7 +123,7 @@ fn listen_parks(id: std::thread::ThreadId, add: u64) -> u64 {
 /// [`connection_wakeups`](crate::Server::connection_wakeups).
 pub(crate) fn serve_tcp_until_with<C, T>(
     server: &crate::Server,
-    addr: &str,
+    listener: std::net::TcpListener,
     stop: &AtomicBool,
     accept: impl Fn(&crate::Server) -> C,
     wrap: impl Fn(std::net::TcpStream) -> Result<T, RpcError>,
@@ -120,8 +134,6 @@ where
 {
     use std::os::fd::AsRawFd;
     let wakeups = server.wakeup_counter();
-    let listener =
-        std::net::TcpListener::bind(addr).map_err(|_| RpcError::Transport("tcp: bind failed"))?;
     listener
         .set_nonblocking(true)
         .map_err(|_| RpcError::Transport("tcp: nonblocking failed"))?;

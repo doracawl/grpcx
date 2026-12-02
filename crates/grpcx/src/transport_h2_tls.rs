@@ -263,7 +263,7 @@ impl Server {
     ) -> Result<(), RpcError> {
         crate::transport_common::serve_tcp_until_with(
             self,
-            addr,
+            crate::transport_common::bind_tcp(addr)?,
             stop,
             |s| s.accept_h2c(),
             |stream| TlsTransport::accept_stream(stream, tls),

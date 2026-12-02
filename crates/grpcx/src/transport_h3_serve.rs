@@ -92,7 +92,19 @@ impl Server {
         tls: &TlsConfig,
         stop: &core::sync::atomic::AtomicBool,
     ) -> Result<(), RpcError> {
-        crate::quic_router::serve(addr, stop, self.wakeup_counter(), |a| {
+        self.listen_h3_on_until(crate::quic_router::bind_udp(addr)?, tls, stop)
+    }
+
+    /// [`listen_h3_until`](Self::listen_h3_until) on a socket the
+    /// caller bound — bind port 0 and read `local_addr` first to
+    /// know the address before serving.
+    pub fn listen_h3_on_until(
+        &self,
+        sock: std::net::UdpSocket,
+        tls: &TlsConfig,
+        stop: &core::sync::atomic::AtomicBool,
+    ) -> Result<(), RpcError> {
+        crate::quic_router::serve(sock, stop, self.wakeup_counter(), |a| {
             let conn = self.accept_h3_with_cid(tls, a.cid).ok()?;
             Some(drive_h3_conn(conn, a, self.clone()))
         })

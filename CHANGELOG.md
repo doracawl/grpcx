@@ -50,6 +50,9 @@ pipelines or the v2 wire pipelines transparently.
   the limit over continuation frames), both with `PayloadTooLarge`.
 - `Server::connection_wakeups`, `Server::set_max_send_stall`; example
   `stream_soak`.
+- `Server::listen_ws_mux_on_until` and `Server::listen_h3_on_until`
+  serve on a listener or socket the caller bound, so a server on port
+  0 has a known address before it starts.
 
 ### Fixed (WebTransport)
 - WebKit on macOS (27.2, the engine Safari uses) opens WebTransport

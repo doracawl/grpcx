@@ -560,11 +560,13 @@ pub use tcp_transport::TcpTransport;
 ))]
 #[path = "tcp_serve.rs"]
 mod tcp_serve;
-#[cfg(feature = "transport-h2-tls")]
-pub(crate) use tcp_serve::serve_tcp_until_with;
+#[cfg(feature = "transport-ws-mux")]
+pub(crate) use tcp_serve::serve_tcp_on_until;
 #[cfg(any(
     feature = "transport-h2",
     feature = "transport-tcp-mux",
     feature = "transport-ws-mux"
 ))]
 pub(crate) use tcp_serve::{TcpServeConn, serve_tcp_until};
+#[cfg(feature = "transport-h2-tls")]
+pub(crate) use tcp_serve::{bind_tcp, serve_tcp_until_with};

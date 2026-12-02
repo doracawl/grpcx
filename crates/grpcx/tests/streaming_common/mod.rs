@@ -171,19 +171,27 @@ fn tls_pair() -> (TlsConfig, TlsConfig) {
     (client, server)
 }
 
-fn free_port(kind: Kind) -> u16 {
-    match kind {
-        Kind::H3 => std::net::UdpSocket::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port(),
-        Kind::WsMux => std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port(),
-    }
+/// The server's socket, bound before the fixture starts so that
+/// test binaries running side by side never race for a port.
+enum Bound {
+    Udp(std::net::UdpSocket),
+    Tcp(std::net::TcpListener),
+}
+
+fn bind(kind: Kind) -> (Bound, String) {
+    let (b, a) = match kind {
+        Kind::H3 => {
+            let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let a = s.local_addr().unwrap();
+            (Bound::Udp(s), a)
+        }
+        Kind::WsMux => {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let a = l.local_addr().unwrap();
+            (Bound::Tcp(l), a)
+        }
+    };
+    (b, a.to_string())
 }
 
 impl Fixture {
@@ -199,13 +207,13 @@ impl Fixture {
         tune(&mut server);
         server.register_streaming(Box::new(TestSvc(Arc::clone(&state))));
         server.register(Box::new(PlainSvc));
-        let addr = format!("127.0.0.1:{}", free_port(kind));
+        let (bound, addr) = bind(kind);
         let stop = Arc::new(AtomicBool::new(false));
         let (client_tls, server_tls) = tls_pair();
-        let (s, a, st) = (server.clone(), addr.clone(), Arc::clone(&stop));
-        let thread = std::thread::spawn(move || match kind {
-            Kind::H3 => s.listen_h3_until(&a, &server_tls, &st).unwrap(),
-            Kind::WsMux => s.listen_ws_mux_until(&a, &st).unwrap(),
+        let (s, st) = (server.clone(), Arc::clone(&stop));
+        let thread = std::thread::spawn(move || match bound {
+            Bound::Udp(u) => s.listen_h3_on_until(u, &server_tls, &st).unwrap(),
+            Bound::Tcp(l) => s.listen_ws_mux_on_until(l, &st).unwrap(),
         });
         Fixture {
             kind,
@@ -219,7 +227,8 @@ impl Fixture {
     }
 
     /// A channel whose first echo round trip worked (the server
-    /// may still be binding when the first attempt goes out).
+    /// thread may not be serving yet when the first attempt goes
+    /// out).
     pub fn connect(&self, liveness: Option<Liveness>) -> StreamChannel {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
