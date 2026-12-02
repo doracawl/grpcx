@@ -10,7 +10,6 @@ edition = "2024"
 description = "QUIC v1 transport (RFC 9000 + 9001 + 9002) on the grpcx stack. A quinn replacement. No libc, no mio, no tokio, no quinn."
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/goliajp/grpcx"
-homepage = "https://github.com/goliajp/grpcx"
 documentation = "https://docs.rs/grpcx-quic"
 authors = ["GOLIA K.K."]
 keywords = ["quic", "rfc9000", "rfc9001", "quinn-replacement", "transport"]

@@ -10,7 +10,6 @@ edition = "2024"
 description = "gRPC core for the grpcx stack — service trait + client/server runtime over HTTP/3 (grpcx/h3), WebSocket (grpcx/ws-mux), cleartext HTTP/2 (h2c, the tonic/grpc-go interop bridge), and raw-TCP mux (grpcx/tcp-mux, bare-metal) transports. No tonic, no prost, no hyper."
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/goliajp/grpcx"
-homepage = "https://github.com/goliajp/grpcx"
 documentation = "https://docs.rs/grpcx"
 authors = ["GOLIA K.K."]
 keywords = ["grpc", "rpc", "http3", "websocket", "tonic-replacement"]

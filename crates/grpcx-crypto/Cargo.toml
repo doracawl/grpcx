@@ -11,7 +11,6 @@ edition = "2024"
 description = "Crypto + TLS 1.3 for the grpcx stack — interim form wraps rustls + ring, future form is the self-implementation. The constant-time API surface a hand-rolled impl would keep; rustls hidden behind it."
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/goliajp/grpcx"
-homepage = "https://github.com/goliajp/grpcx"
 documentation = "https://docs.rs/grpcx-crypto"
 authors = ["GOLIA K.K."]
 keywords = ["crypto", "tls", "aead", "x25519", "ed25519"]

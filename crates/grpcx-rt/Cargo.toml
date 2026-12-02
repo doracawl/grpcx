@@ -10,7 +10,6 @@ edition = "2024"
 description = "Zero-dep async runtime — task scheduler + reactor + timer wheel + channels on top of grpcx-io. A tokio replacement. No libc, no mio, no tokio."
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/goliajp/grpcx"
-homepage = "https://github.com/goliajp/grpcx"
 documentation = "https://docs.rs/grpcx-rt"
 authors = ["GOLIA K.K."]
 keywords = ["async", "runtime", "executor", "tokio-replacement", "io-uring"]

@@ -10,7 +10,6 @@ edition = "2024"
 description = "WebTransport over HTTP/3 (RFC 9220 + draft-ietf-webtrans-http3) on the grpcx stack. A wtransport replacement. No libc, no mio, no tokio, no quinn, no h3, no wtransport."
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/goliajp/grpcx"
-homepage = "https://github.com/goliajp/grpcx"
 documentation = "https://docs.rs/grpcx-wt"
 authors = ["GOLIA K.K."]
 keywords = ["webtransport", "rfc9220", "http3", "datagram", "wtransport-replacement"]

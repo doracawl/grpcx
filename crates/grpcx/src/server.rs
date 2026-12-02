@@ -45,6 +45,13 @@ impl Server {
         self.max_connection_idle = idle;
     }
 
+    // read by the serve loops only
+    #[cfg(any(
+        feature = "transport-h3",
+        feature = "transport-h2",
+        feature = "transport-tcp-mux",
+        feature = "transport-ws-mux"
+    ))]
     pub(crate) fn max_connection_idle(&self) -> Option<core::time::Duration> {
         self.max_connection_idle
     }
@@ -59,6 +66,13 @@ impl Server {
         self.max_send_stall = Some(stall);
     }
 
+    // read by the serve loops only
+    #[cfg(any(
+        feature = "transport-h3",
+        feature = "transport-h2",
+        feature = "transport-tcp-mux",
+        feature = "transport-ws-mux"
+    ))]
     pub(crate) fn max_send_stall(&self) -> core::time::Duration {
         self.max_send_stall
             .unwrap_or(core::time::Duration::from_secs(30))
@@ -87,6 +101,13 @@ impl Server {
         self.wakeups.load(core::sync::atomic::Ordering::Relaxed)
     }
 
+    // read by the serve loops only
+    #[cfg(any(
+        feature = "transport-h3",
+        feature = "transport-h2",
+        feature = "transport-tcp-mux",
+        feature = "transport-ws-mux"
+    ))]
     pub(crate) fn wakeup_counter(&self) -> &alloc::sync::Arc<core::sync::atomic::AtomicU64> {
         &self.wakeups
     }
