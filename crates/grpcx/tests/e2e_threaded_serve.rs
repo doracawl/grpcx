@@ -332,25 +332,25 @@ fn idle_connection_survives_between_calls() {
             }
         }
     };
-    // Windows sized for loaded CI boxes: 60 ms idle used
-    // to flake under full-suite parallel load on the
-    // 16-core Linux box (a scheduling stall mid-call
-    // tripped it). 400 ms keeps the semantics — the gap
-    // below is still 3x the idle timeout.
-    conn.channel_mut()
-        .set_link_liveness(
-            std::time::Duration::from_millis(100),
-            std::time::Duration::from_millis(400),
-        )
-        .unwrap();
     let (r1, _) = conn
         .call_unary(&method(), &Metadata::default(), b"first")
         .expect("first call");
     assert_eq!(r1, b"first");
+    // Shrink the windows only now: during a call the server must
+    // answer within the idle timeout, and a server whose threads are
+    // still starting on a loaded box can stay silent for hundreds of
+    // ms. The first call proves nothing about the gap, so it runs
+    // under the defaults; the second still has to answer within 1 s.
+    conn.channel_mut()
+        .set_link_liveness(
+            std::time::Duration::from_millis(100),
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap();
     // Idle far past the idle timeout — nobody pumps the
     // blocking client between calls; the next pump's clock
     // jump must be forgiven, not declared a dead link.
-    std::thread::sleep(std::time::Duration::from_millis(1200));
+    std::thread::sleep(std::time::Duration::from_millis(2500));
     let (r2, _) = conn
         .call_unary(&method(), &Metadata::default(), b"second")
         .expect("call after idle gap must succeed");
