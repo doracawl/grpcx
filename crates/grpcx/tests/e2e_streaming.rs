@@ -143,10 +143,20 @@ fn stalled_server_reader(kind: Kind) {
     });
     assert!(stalled < 20_000, "the sender never stalled");
     assert!(stalled <= STALL_BOUND_MSGS, "sender queued {stalled} KiB");
+    // a quiet spell can be a scheduling pause short of the windows;
+    // a second one makes the reading the point where they ran out
+    let held = settle(Duration::from_millis(500), Duration::from_secs(20), || {
+        sent.load(Ordering::Relaxed)
+    });
+    assert!(held <= STALL_BOUND_MSGS, "sender queued {held} KiB");
     for _ in 0..20 {
         echo_once(&ch).unwrap();
     }
-    assert_eq!(sent.load(Ordering::Relaxed), stalled);
+    assert_eq!(
+        sent.load(Ordering::Relaxed),
+        held,
+        "the echo calls gave the held stream credit"
+    );
     f.state.gate.notify();
     sender.join().unwrap();
     assert_eq!(rx.blocking_recv().unwrap().unwrap(), b"20000");
@@ -168,22 +178,48 @@ fn stalled_client_reader(kind: Kind) {
     let f = Fixture::start(kind);
     let ch = f.connect(None);
     let (_tx, rx) = ch.open(&method("Flood"), &Metadata::default()).unwrap();
+    // a starved handler may not have sent yet, and a quiet spell
+    // before its first send would read as a stall
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while f.state.flood_sent.load(Ordering::Relaxed) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the flood handler never sent"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let stalled = settle(Duration::from_millis(500), Duration::from_secs(20), || {
         f.state.flood_sent.load(Ordering::Relaxed)
     });
-    assert!(
-        stalled > 0 && stalled <= STALL_BOUND_MSGS,
-        "server queued {stalled} KiB"
-    );
+    assert!(stalled <= STALL_BOUND_MSGS, "server queued {stalled} KiB");
+    // as in stalled_server_reader: the first quiet spell may come
+    // before the windows run out
+    let held = settle(Duration::from_millis(500), Duration::from_secs(20), || {
+        f.state.flood_sent.load(Ordering::Relaxed)
+    });
+    assert!(held <= STALL_BOUND_MSGS, "server queued {held} KiB");
     for _ in 0..20 {
         echo_once(&ch).unwrap();
     }
-    assert_eq!(f.state.flood_sent.load(Ordering::Relaxed), stalled);
-    // reading frees the flood again
-    for _ in 0..stalled + 100 {
-        rx.blocking_recv().unwrap().unwrap();
-    }
-    assert!(f.state.flood_sent.load(Ordering::Relaxed) > stalled);
+    assert_eq!(
+        f.state.flood_sent.load(Ordering::Relaxed),
+        held,
+        "the echo calls gave the flood credit"
+    );
+    // reading frees the flood again; a flood that never runs must
+    // fail here, not hang
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for _ in 0..held + 100 {
+            rx.blocking_recv().unwrap().unwrap();
+        }
+        done_tx.send(()).unwrap();
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the flood did not resume after reading");
+    reader.join().unwrap();
+    assert!(f.state.flood_sent.load(Ordering::Relaxed) > held);
 }
 
 #[test]
@@ -398,10 +434,17 @@ fn a_peer_that_takes_nothing_is_closed() {
     });
     let _warm = f.connect(None);
     let mut stuck = stuck_peer(&f.addr, 1, false);
-    settle(Duration::from_millis(500), Duration::from_secs(20), || {
-        f.state.flood_sent.load(Ordering::Relaxed)
-    });
-    std::thread::sleep(Duration::from_secs(2));
+    // the flood handler fails once the server drops the connection;
+    // a fixed wait would read too early when the server is starved
+    // of CPU, and reading frees the backlog and resets the limit
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while f.state.handler_errors.load(Ordering::Relaxed) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server never closed the connection"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     // what the server queued before it gave up is still readable;
     // after it, the connection ends
     stuck
