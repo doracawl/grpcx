@@ -66,11 +66,13 @@ pub(crate) struct RouterStats {
     pub(crate) wakeups: Arc<AtomicU64>,
 }
 
-/// Everything a connection task needs: its inbox, a socket
-/// handle to reply on, the peer, and the id picked for it.
+/// Everything a connection task needs: its inbox, the listener's
+/// socket to reply on, the peer, and the id picked for it. The
+/// socket is shared, not cloned: a file descriptor per connection
+/// would let a flood of Initials use up the process's.
 pub(crate) struct Accepted {
     pub(crate) rx: grpcx_rt::Receiver<Vec<u8>>,
-    pub(crate) sock: std::net::UdpSocket,
+    pub(crate) sock: Arc<std::net::UdpSocket>,
     pub(crate) peer: core::net::SocketAddr,
     pub(crate) cid: ConnectionId,
     pub(crate) stop: Arc<AtomicBool>,
@@ -154,6 +156,7 @@ where
     let task_stop = Arc::new(AtomicBool::new(false));
     let live = Arc::new(crate::live_tasks::LiveTasks::default());
     let ended: Arc<Mutex<Vec<u64>>> = Arc::default();
+    let sock = Arc::new(sock);
     let mut table = Table::new(MAX_UNVALIDATED);
     let mut buf = vec![0u8; 65535];
     #[cfg(any(
@@ -195,9 +198,7 @@ where
             let (tx, rx) = grpcx_rt::channel(INBOX_DEPTH);
             let accepted = Accepted {
                 rx,
-                sock: sock
-                    .try_clone()
-                    .map_err(|_| RpcError::Transport("udp: clone failed"))?,
+                sock: Arc::clone(&sock),
                 peer: from,
                 cid,
                 stop: Arc::clone(&task_stop),

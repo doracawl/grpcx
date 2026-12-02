@@ -295,3 +295,53 @@ fn the_check_sees_only_clients_that_validated_their_address() {
     );
     drop(ch);
 }
+
+/// More Initials than the unvalidated places, and than the files a
+/// process may open by default: the listener keeps serving and the
+/// newest client gets in.
+#[test]
+fn a_flood_past_the_unvalidated_places_leaves_the_listener_serving() {
+    const PLACES: usize = 1024;
+    let (sock, addr) = bound();
+    let (client_tls, server_tls) = configs();
+    let stats = Arc::new(RouterStats::default());
+    let stop = Arc::new(AtomicBool::new(false));
+    let (s2, a2, st2) = (stats.clone(), sock, stop.clone());
+    let router = std::thread::spawn(move || {
+        let mut server = Server::new();
+        server.register(Box::new(Echo));
+        serve_with(a2, &st2, &s2, None, |a| {
+            let conn = server.accept_h3_with_cid(&server_tls, a.cid).ok()?;
+            let server = server.clone();
+            Some(crate::transport_h3::serve::drive_h3_conn(conn, a, server))
+        })
+        .unwrap();
+    });
+    let junk = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut n = 0u32;
+    let mut flood = |count: usize| {
+        for _ in 0..count {
+            n += 1;
+            let mut d = garbage_initial(1);
+            d[6..10].copy_from_slice(&n.to_be_bytes());
+            junk.send_to(&d, &addr).unwrap();
+        }
+    };
+    wait_for("every unvalidated place to be taken", 9, || {
+        flood(50);
+        std::thread::sleep(Duration::from_millis(5));
+        stats.unvalidated.load(Ordering::Relaxed) == PLACES
+    });
+    flood(50);
+    let mut ch = crate::ConnectedChannel::connect_h3(&addr, &client_tls, "localhost").unwrap();
+    let method = Method {
+        service: "test.Echo".into(),
+        method: "Say".into(),
+        kind: RpcKind::Unary,
+    };
+    let (resp, _) = ch.call_unary(&method, &Metadata::default(), b"hi").unwrap();
+    assert_eq!(resp, b"hi");
+    assert!(stats.unvalidated.load(Ordering::Relaxed) <= PLACES);
+    stop.store(true, Ordering::Relaxed);
+    router.join().unwrap();
+}

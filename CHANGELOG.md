@@ -98,6 +98,11 @@ pipelines or the v2 wire pipelines transparently.
   (not tcp-mux v2) that has started no call that long after its accept
   is closed, by a deadline of its task.
 
+### Fixed (QUIC listeners)
+- A connection shares its listener's UDP socket instead of holding a
+  clone of it: as many client Initials as the process may open files
+  (256 on macOS, 1024 on Linux by default) ended the listener.
+
 ### Fixed (streaming)
 - A plain call on a windowed ws-mux link for a service the server does
   not have is answered at once instead of after its requests (up to
