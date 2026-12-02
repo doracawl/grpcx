@@ -114,6 +114,10 @@ pipelines or the v2 wire pipelines transparently.
   entry used to stay until another datagram came for it.
 
 ### Fixed (TCP serve loops)
+- An accept that fails for want of file descriptors or memory, or
+  because the client already left, no longer ends the listener (h2c, h2
+  over TLS, tcp-mux v1, ws-mux, ws-mux over TLS): it accepts again, after
+  50 ms for a shortage.
 - A connection task that panics no longer makes stopping the server wait
   out its two seconds.
 

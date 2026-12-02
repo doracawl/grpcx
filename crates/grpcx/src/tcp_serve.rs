@@ -25,6 +25,8 @@ use core::time::Duration;
 use grpcx_rt::Notify;
 use tcp_conn::{TaskCtx, drive_tcp_conn};
 
+#[path = "tcp_accept.rs"]
+mod tcp_accept;
 #[path = "tcp_conn.rs"]
 mod tcp_conn;
 
@@ -114,7 +116,8 @@ fn listen_parks(id: std::thread::ThreadId, add: u64) -> u64 {
     e.1
 }
 
-/// Serve on a bound TCP listener until `stop` flips. `wrap`
+/// Serve on a bound TCP listener until `stop` flips; a shortage of
+/// descriptors or memory pauses accepting, it does not end it. `wrap`
 /// builds the per-connection transport from the accepted stream
 /// (bare TCP, or the TLS middleware); the connection fd is
 /// taken from the stream BEFORE wrapping, so the
@@ -192,6 +195,10 @@ where
                 continue;
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) if let Some(wait) = tcp_accept::retry_after(&e) => {
+                std::thread::sleep(wait);
+                continue;
+            }
             Err(_) => {
                 task_stop.store(true, Ordering::Relaxed);
                 notify_all(&wakes);
