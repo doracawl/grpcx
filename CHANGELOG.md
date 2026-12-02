@@ -69,7 +69,8 @@ pipelines or the v2 wire pipelines transparently.
   came with. The default `call_from` calls `call`.
 - `StreamingService::max_message` (default `DEFAULT_MAX_MESSAGE`,
   4 MiB): a message declaring more fails its call when its header
-  arrives, before the body is buffered (on ws-mux the stream is reset,
+  arrives at the head of the unread messages, before the body is
+  buffered (on ws-mux the stream is reset,
   the link stays up); on ws-mux a server with only
   streaming services also caps one WebSocket message at the largest
   of their caps.
