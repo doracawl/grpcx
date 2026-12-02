@@ -54,14 +54,18 @@ pub const DEFAULT_MAX_MESSAGE: usize = call::MAX_MESSAGE;
 /// Where a server call came from, as its connection saw it. The
 /// header values are the client's own words: a service trusts
 /// `forwarded_for` only from a proxy it runs (a peer address it
-/// knows).
+/// knows). Built by the server; outside the crate start from
+/// `Peer::default()` and set the fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Peer {
     /// The remote address of the TCP connection or QUIC path.
     pub addr: Option<std::net::SocketAddr>,
     /// `Origin` of the WebSocket upgrade or WebTransport CONNECT.
     pub origin: Option<alloc::string::String>,
-    /// `X-Forwarded-For` of the WebSocket upgrade, as sent.
+    /// `X-Forwarded-For` of the WebSocket upgrade. Repeated header
+    /// lines are joined with `, ` in the order they came, so the
+    /// entry the nearest proxy added is the last one.
     pub forwarded_for: Option<alloc::string::String>,
 }
 

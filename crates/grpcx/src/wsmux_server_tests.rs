@@ -251,6 +251,19 @@ fn the_upgrade_tells_where_the_connection_comes_from() {
     assert_eq!(peer.forwarded_for.as_deref(), Some("203.0.113.7, 10.0.0.1"));
 }
 
+/// Repeated X-Forwarded-For lines reach the call joined in order,
+/// so a proxy that adds its own line keeps its entry last.
+#[test]
+fn repeated_forwarded_for_lines_are_joined_in_order() {
+    let head = b"GET / HTTP/1.1\r\nX-Forwarded-For: 1.2.3.4\r\nHost: a\r\n\
+x-forwarded-for: 198.51.100.9, 203.0.113.7\r\n\r\n";
+    assert_eq!(
+        super::inbound::header(head, "x-forwarded-for").as_deref(),
+        Some("1.2.3.4, 198.51.100.9, 203.0.113.7")
+    );
+    assert_eq!(super::inbound::header(head, "origin"), None);
+}
+
 /// A server whose services all stream takes WebSocket messages only
 /// up to the largest of their caps.
 #[test]

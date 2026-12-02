@@ -66,7 +66,10 @@ pipelines or the v2 wire pipelines transparently.
 - `Peer` and `StreamingService::call_from`: a server call is told the
   connection's remote address and the `Origin` (WebSocket upgrade or
   WebTransport CONNECT) and `X-Forwarded-For` (WebSocket upgrade) it
-  came with. The default `call_from` calls `call`.
+  came with. The default `call_from` calls `call`. `Peer` is
+  `#[non_exhaustive]`: outside grpcx build one from `Peer::default()`.
+  Repeated `X-Forwarded-For` lines are joined with `, ` in the order
+  they came, so the entry a proxy added on its own line stays last.
 - `StreamingService::max_message` (default `DEFAULT_MAX_MESSAGE`,
   4 MiB): a message declaring more fails its call when its header
   arrives at the head of the unread messages, before the body is
@@ -97,6 +100,13 @@ pipelines or the v2 wire pipelines transparently.
   draft-02 exchange.
 
 ### Changed (streaming)
+- **Breaking for `default-features = false` builds:**
+  `Server::listen_ws_mux_tls` (and `listen_ws_mux_tls_until`) and
+  `ConnectedChannel::connect_ws_mux_tls` moved from feature
+  `transport-h2-tls` to the new feature `transport-ws-mux-tls`; a build
+  that names only `transport-h2-tls` and uses them must add
+  `transport-ws-mux-tls`. `TlsTransport` now builds with either
+  feature. Default builds have both.
 - Server connection tasks (h3, WebTransport, ws-mux, tcp-mux, h2c) no
   longer wake on a polling slice (5 ms for TCP, up to 100 ms for QUIC)
   or spin with yields: they park until traffic, a streaming call's wake,

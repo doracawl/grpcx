@@ -23,13 +23,29 @@ pub(super) fn max_ws_message(server: &crate::Server) -> usize {
 }
 
 /// The value of header `name` (ASCII, any case) in an HTTP/1.1
-/// request head; the first one when it repeats.
+/// request head. Repeated lines are joined with `, ` in the order
+/// they came (RFC 9110 §5.3), so in a list header such as
+/// X-Forwarded-For the entry a proxy added on a new line of its own
+/// stays last.
 pub(super) fn header(head: &[u8], name: &str) -> Option<alloc::string::String> {
     let text = core::str::from_utf8(head).ok()?;
-    text.split("\r\n").skip(1).find_map(|line| {
-        let (k, v) = line.split_once(':')?;
-        k.trim().eq_ignore_ascii_case(name).then(|| v.trim().into())
-    })
+    let mut out: Option<alloc::string::String> = None;
+    for line in text.split("\r\n").skip(1) {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        if !k.trim().eq_ignore_ascii_case(name) {
+            continue;
+        }
+        match out.as_mut() {
+            Some(o) => {
+                o.push_str(", ");
+                o.push_str(v.trim());
+            }
+            None => out = Some(v.trim().into()),
+        }
+    }
+    out
 }
 
 impl WsMuxServerConn {
