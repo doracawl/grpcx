@@ -4,8 +4,9 @@ use core::time::Duration;
 use std::io::{Error, ErrorKind};
 
 /// Pause before accepting again while the process or the system is
-/// out of something: the connection stays in the backlog, so the
-/// socket stays readable and a retry without a pause would spin.
+/// out of something. Linux keeps the connection in the backlog, so
+/// the socket stays readable and a retry without a pause would spin;
+/// macOS closes it, and the next one is accepted.
 const SHORTAGE_PAUSE: Duration = Duration::from_millis(50);
 
 // the same on every unix we run on; std has no `ErrorKind` for them
@@ -60,9 +61,9 @@ mod tests {
 
     const CHILD: &str = "GRPCX_TEST_FEW_FILES";
 
-    /// With no descriptor left an accept fails; the listener takes the
-    /// waiting connection once there is one again. Runs in a process
-    /// of its own, whose file limit is its own.
+    /// With no descriptor left an accept fails; the listener takes
+    /// connections again once there is one. Runs in a process of its
+    /// own, whose file limit is its own.
     #[test]
     fn a_listener_outlives_running_out_of_descriptors() {
         if std::env::var_os(CHILD).is_some() {
@@ -130,8 +131,11 @@ mod tests {
         assert!(!t.is_finished(), "the listener ended");
         assert_eq!(admitted.load(Ordering::Relaxed), 1, "no descriptor for it");
         drop(files);
-        wait("the second is taken", || {
-            admitted.load(Ordering::Relaxed) == 2
+        // Linux still has the second one waiting, macOS closed it
+        let _third = TcpStream::connect(addr).unwrap();
+        let taken = if cfg!(target_os = "linux") { 3 } else { 2 };
+        wait("connections are taken again", || {
+            admitted.load(Ordering::Relaxed) == taken
         });
         stop.store(true, Ordering::Relaxed);
         t.join().unwrap().unwrap();
