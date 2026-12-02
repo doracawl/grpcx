@@ -271,6 +271,17 @@ pub fn echo_once(ch: &StreamChannel) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// Wait up to 20 s until `f` reads more than zero: a starved
+/// sender that has not started yet would otherwise read as one
+/// that stalled.
+pub fn started(what: &str, f: impl Fn() -> u64) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f() == 0 {
+        assert!(Instant::now() < deadline, "{what} never sent");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Wait until `f` reads the same value for `quiet`, up to `max`;
 /// returns the settled value.
 pub fn settle(quiet: Duration, max: Duration, mut f: impl FnMut() -> u64) -> u64 {

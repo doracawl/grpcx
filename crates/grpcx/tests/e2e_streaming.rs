@@ -10,11 +10,12 @@ mod streaming_common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use grpcx::{Liveness, Metadata, Method, RpcError, RpcKind, StatusCode};
 use streaming_common::plain::PLAIN;
-use streaming_common::{Fixture, Kind, echo_once, method, settle};
+use streaming_common::{Fixture, Kind, echo_once, method, settle, started};
 
 /// Largest number of 1 KiB messages a stalled call may let its
 /// sender queue: the sender's queue, its transport buffers and
@@ -138,6 +139,8 @@ fn stalled_server_reader(kind: Kind) {
         }
         tx.close();
     });
+    // a quiet spell before the first send would read as a stall
+    started("the sender", || sent.load(Ordering::Relaxed));
     let stalled = settle(Duration::from_millis(500), Duration::from_secs(20), || {
         sent.load(Ordering::Relaxed)
     });
@@ -152,11 +155,11 @@ fn stalled_server_reader(kind: Kind) {
     for _ in 0..20 {
         echo_once(&ch).unwrap();
     }
-    assert_eq!(
-        sent.load(Ordering::Relaxed),
-        held,
-        "the echo calls gave the held stream credit"
-    );
+    // settled, so credit the echoes leaked is used before the reading
+    let after = settle(Duration::from_millis(500), Duration::from_secs(20), || {
+        sent.load(Ordering::Relaxed)
+    });
+    assert_eq!(after, held, "the echo calls gave the held stream credit");
     f.state.gate.notify();
     sender.join().unwrap();
     assert_eq!(rx.blocking_recv().unwrap().unwrap(), b"20000");
@@ -178,16 +181,9 @@ fn stalled_client_reader(kind: Kind) {
     let f = Fixture::start(kind);
     let ch = f.connect(None);
     let (_tx, rx) = ch.open(&method("Flood"), &Metadata::default()).unwrap();
-    // a starved handler may not have sent yet, and a quiet spell
-    // before its first send would read as a stall
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while f.state.flood_sent.load(Ordering::Relaxed) == 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the flood handler never sent"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    started("the flood handler", || {
+        f.state.flood_sent.load(Ordering::Relaxed)
+    });
     let stalled = settle(Duration::from_millis(500), Duration::from_secs(20), || {
         f.state.flood_sent.load(Ordering::Relaxed)
     });
@@ -201,11 +197,10 @@ fn stalled_client_reader(kind: Kind) {
     for _ in 0..20 {
         echo_once(&ch).unwrap();
     }
-    assert_eq!(
-        f.state.flood_sent.load(Ordering::Relaxed),
-        held,
-        "the echo calls gave the flood credit"
-    );
+    let after = settle(Duration::from_millis(500), Duration::from_secs(20), || {
+        f.state.flood_sent.load(Ordering::Relaxed)
+    });
+    assert_eq!(after, held, "the echo calls gave the flood credit");
     // reading frees the flood again; a flood that never runs must
     // fail here, not hang
     let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -215,10 +210,14 @@ fn stalled_client_reader(kind: Kind) {
         }
         done_tx.send(()).unwrap();
     });
-    done_rx
-        .recv_timeout(Duration::from_secs(20))
-        .expect("the flood did not resume after reading");
-    reader.join().unwrap();
+    match done_rx.recv_timeout(Duration::from_secs(20)) {
+        Ok(()) => reader.join().unwrap(),
+        // the reader dropped its sender by panicking: report that
+        Err(RecvTimeoutError::Disconnected) => {
+            std::panic::resume_unwind(reader.join().unwrap_err())
+        }
+        Err(RecvTimeoutError::Timeout) => panic!("the flood did not resume after reading"),
+    }
     assert!(f.state.flood_sent.load(Ordering::Relaxed) > held);
 }
 
@@ -348,22 +347,42 @@ fn stuck_peer(addr: &str, calls: u32, windowed: bool) -> std::net::TcpStream {
 /// Peers that stop reading while the server has megabytes for
 /// them, more of them than the server has worker threads, park
 /// their connections instead of occupying the workers: another
-/// client's calls keep their usual latency.
+/// client's calls still complete, and the parked connections do
+/// not wake while it makes them. Neither check reads a clock
+/// against a latency, which would measure the host's scheduling.
 #[test]
 fn stuck_peers_do_not_stall_the_server() {
     let f = Fixture::start(Kind::WsMux);
-    let ch = f.connect(None);
+    let ch = Arc::new(f.connect(None));
     let stuck: Vec<_> = (0..12).map(|_| stuck_peer(&f.addr, 32, true)).collect();
+    let sent = || f.state.flood_sent.load(Ordering::Relaxed);
+    started("the flood handlers", sent);
     // let the server fill their sockets
-    settle(Duration::from_millis(500), Duration::from_secs(20), || {
-        f.state.flood_sent.load(Ordering::Relaxed)
+    settle(Duration::from_millis(500), Duration::from_secs(20), sent);
+    // workers held by the stuck peers would never serve the
+    // echoes: fail after a bound instead of hanging
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let c2 = Arc::clone(&ch);
+    let echoes = std::thread::spawn(move || {
+        for _ in 0..20 {
+            echo_once(&c2).unwrap();
+        }
+        done_tx.send(()).unwrap();
     });
-    let t0 = std::time::Instant::now();
-    for _ in 0..20 {
-        echo_once(&ch).unwrap();
+    match done_rx.recv_timeout(Duration::from_secs(20)) {
+        Ok(()) => echoes.join().unwrap(),
+        Err(RecvTimeoutError::Disconnected) => {
+            std::panic::resume_unwind(echoes.join().unwrap_err())
+        }
+        Err(RecvTimeoutError::Timeout) => panic!("20 echoes did not finish in 20 s"),
     }
-    let took = t0.elapsed();
-    assert!(took < Duration::from_secs(1), "20 echoes took {took:?}");
+    // a quiet spell can be a scheduling pause short of full
+    // sockets; a second one makes the window below start parked
+    settle(Duration::from_millis(500), Duration::from_secs(20), sent);
+    let w0 = f.server.connection_wakeups();
+    std::thread::sleep(Duration::from_secs(1));
+    let wakes = f.server.connection_wakeups() - w0;
+    assert!(wakes <= 5, "{wakes} connection wakeups in 1 s while parked");
     drop(stuck);
 }
 
