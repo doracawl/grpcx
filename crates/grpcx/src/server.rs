@@ -45,6 +45,13 @@ impl Server {
         self.max_connection_idle = idle;
     }
 
+    // read by the serve loops only
+    #[cfg(any(
+        feature = "transport-h3",
+        feature = "transport-h2",
+        feature = "transport-tcp-mux",
+        feature = "transport-ws-mux"
+    ))]
     pub(crate) fn max_connection_idle(&self) -> Option<core::time::Duration> {
         self.max_connection_idle
     }
@@ -59,6 +66,12 @@ impl Server {
         self.max_send_stall = Some(stall);
     }
 
+    // read by the TCP serve loop only
+    #[cfg(any(
+        feature = "transport-h2",
+        feature = "transport-tcp-mux",
+        feature = "transport-ws-mux"
+    ))]
     pub(crate) fn max_send_stall(&self) -> core::time::Duration {
         self.max_send_stall
             .unwrap_or(core::time::Duration::from_secs(30))
@@ -87,6 +100,13 @@ impl Server {
         self.wakeups.load(core::sync::atomic::Ordering::Relaxed)
     }
 
+    // read by the serve loops only
+    #[cfg(any(
+        feature = "transport-h3",
+        feature = "transport-h2",
+        feature = "transport-tcp-mux",
+        feature = "transport-ws-mux"
+    ))]
     pub(crate) fn wakeup_counter(&self) -> &alloc::sync::Arc<core::sync::atomic::AtomicU64> {
         &self.wakeups
     }
@@ -104,6 +124,18 @@ impl Server {
         alloc::sync::Arc::get_mut(&mut self.streaming)
             .expect("grpcx: register while a serve loop is running")
             .push(svc);
+    }
+
+    /// Largest message any call of this server takes: with no
+    /// plain service, the largest of the streaming services' caps.
+    #[cfg(feature = "transport-ws-mux")]
+    pub(crate) fn largest_message(&self) -> usize {
+        let default = crate::stream::DEFAULT_MAX_MESSAGE;
+        if !self.services.is_empty() {
+            return default;
+        }
+        let caps = self.streaming.iter().map(|s| s.max_message());
+        caps.max().unwrap_or(default)
     }
 
     #[cfg(any(feature = "transport-h3", feature = "transport-ws-mux"))]

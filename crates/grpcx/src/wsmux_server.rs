@@ -39,6 +39,8 @@ pub struct WsMuxServerConn {
     /// Bytes the streaming calls may still hand over before the
     /// driver makes room (see `limit_output`).
     out_room: usize,
+    /// Largest WebSocket message taken (see `inbound`).
+    max_ws: usize,
 }
 
 impl Drop for WsMuxServerConn {
@@ -58,17 +60,19 @@ impl Server {
         // Server-side liveness OFF by default — see
         // `Server::accept_h3`.
         liveness.configure(core::time::Duration::MAX, core::time::Duration::MAX);
+        let max_ws = inbound::max_ws_message(self);
         WsMuxServerConn {
             state: WsServerState::AwaitUpgrade,
             in_buf: Vec::new(),
             out_queue: Vec::new(),
-            reasm: Reassembler::with_max_message(inbound::MAX_WS_MESSAGE),
+            reasm: Reassembler::with_max_message(max_ws),
             streams: BTreeMap::new(),
             liveness,
             calls: MuxCalls::new(false),
             cx: None,
             max_opened: 0,
             out_room: usize::MAX,
+            max_ws,
         }
     }
 }
@@ -108,6 +112,10 @@ impl WsMuxServerConn {
             let head: Vec<u8> = self.in_buf.drain(..end).collect();
             let hs = grpcx_ws::parse_client_handshake_request(&head)
                 .map_err(|_| RpcError::Transport("ws: bad upgrade request"))?;
+            if let Some(cx) = self.cx.as_mut() {
+                cx.peer.origin = inbound::header(&head, "origin");
+                cx.peer.forwarded_for = inbound::header(&head, "x-forwarded-for");
+            }
             // windows only with a client that asked for them,
             // and only where streaming calls can run
             let windowed =

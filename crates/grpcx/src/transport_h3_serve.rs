@@ -21,6 +21,10 @@ pub(crate) async fn drive_h3_conn(
     conn.attach(crate::stream::ConnCtx {
         rt: a.rt.clone(),
         wake: alloc::sync::Arc::clone(&wake),
+        peer: crate::Peer {
+            addr: Some(a.peer),
+            ..crate::Peer::default()
+        },
     });
     // Passive idle GC — see drive_tcp_conn: checked after the
     // drain and refreshed by a served call.

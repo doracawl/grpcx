@@ -16,16 +16,46 @@ use grpcx_ws::ReassemblyOutput;
 /// whole or in fragments: a message of the largest size a call
 /// accepts, with its gRPC prefix and mux header. A frame header
 /// declaring more is refused before its payload is buffered.
-pub(super) const MAX_WS_MESSAGE: usize = crate::stream::call::MAX_MESSAGE + 16;
+/// A server with only streaming services takes the largest of
+/// their caps instead (`StreamingService::max_message`).
+pub(super) fn max_ws_message(server: &crate::Server) -> usize {
+    server.largest_message() + 16
+}
+
+/// The value of header `name` (ASCII, any case) in an HTTP/1.1
+/// request head. Repeated lines are joined with `, ` in the order
+/// they came (RFC 9110 §5.3), so in a list header such as
+/// X-Forwarded-For the entry a proxy added on a new line of its own
+/// stays last.
+pub(super) fn header(head: &[u8], name: &str) -> Option<alloc::string::String> {
+    let text = core::str::from_utf8(head).ok()?;
+    let mut out: Option<alloc::string::String> = None;
+    for line in text.split("\r\n").skip(1) {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        if !k.trim().eq_ignore_ascii_case(name) {
+            continue;
+        }
+        match out.as_mut() {
+            Some(o) => {
+                o.push_str(", ");
+                o.push_str(v.trim());
+            }
+            None => out = Some(v.trim().into()),
+        }
+    }
+    out
+}
 
 impl WsMuxServerConn {
     /// Decode every whole WS message and route its mux frame. A
-    /// frame or message past MAX_WS_MESSAGE closes the link with
+    /// frame or message past the link's cap closes the link with
     /// 1009 (message too big).
     pub(super) fn drain(&mut self) -> Result<(), RpcError> {
         use grpcx_ws::WsError;
         loop {
-            let (frame, used) = match grpcx_ws::decode_frame_max(&self.in_buf, MAX_WS_MESSAGE) {
+            let (frame, used) = match grpcx_ws::decode_frame_max(&self.in_buf, self.max_ws) {
                 Ok(r) => r,
                 Err(WsError::Truncated) => return Ok(()),
                 Err(WsError::PayloadTooLarge) => {

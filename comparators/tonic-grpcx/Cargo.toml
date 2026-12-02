@@ -10,8 +10,6 @@ license = "Apache-2.0 OR MIT"
 # generated code triggers edition-2024 lints we don't
 # control. The comparator is not shipped code.
 
-# No [lints] workspace inheritance: tonic codegen output
-# can't pass deny(missing_docs).
 
 [dependencies]
 grpcx = { path = "../../crates/grpcx" }
@@ -49,3 +47,7 @@ path = "src/profile64.rs"
 [[bin]]
 name = "profileudp"
 path = "src/profileudp.rs"
+
+# No workspace lints inherited: tonic codegen output can't
+# pass the workspace's deny lints.
+[lints]

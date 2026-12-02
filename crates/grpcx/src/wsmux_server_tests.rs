@@ -26,6 +26,7 @@ fn windowed() -> (WsMuxServerConn, grpcx_rt::Runtime) {
         ConnCtx {
             rt: rt.handle(),
             wake: Arc::new(grpcx_rt::Notify::new()),
+            peer: crate::Peer::default(),
         },
     );
     let (key, _) = derive_ws_entropy("test");
@@ -220,4 +221,74 @@ fn an_unwindowed_body_holds_one_largest_message() {
 fn headers_on_stream_zero_break_the_link() {
     let mut conn = unwindowed();
     assert!(conn.pump(Some(&headers(0))).is_err());
+}
+
+/// The upgrade's Origin and X-Forwarded-For reach the calls of the
+/// connection; header names match in any case.
+#[test]
+fn the_upgrade_tells_where_the_connection_comes_from() {
+    let rt = grpcx_rt::Runtime::new(1).unwrap();
+    let mut conn = Server::new().accept_ws_mux();
+    crate::transport_common::TcpServeConn::attach(
+        &mut conn,
+        ConnCtx {
+            rt: rt.handle(),
+            wake: Arc::new(grpcx_rt::Notify::new()),
+            peer: crate::Peer::default(),
+        },
+    );
+    let (key, _) = derive_ws_entropy("test");
+    let hs = grpcx_ws::Handshake {
+        request_key: key,
+        ..grpcx_ws::Handshake::default()
+    };
+    let req = grpcx_ws::perform_client_handshake_request("test", "/grpcx-ws-mux", &hs);
+    let extra = "ORIGIN: https://app.example\r\nx-forwarded-for: 203.0.113.7, 10.0.0.1\r\n\r\n";
+    let req = req.strip_suffix("\r\n").unwrap().to_string() + extra;
+    conn.pump(Some(req.as_bytes())).unwrap();
+    let peer = &conn.cx.as_ref().unwrap().peer;
+    assert_eq!(peer.origin.as_deref(), Some("https://app.example"));
+    assert_eq!(peer.forwarded_for.as_deref(), Some("203.0.113.7, 10.0.0.1"));
+}
+
+/// Repeated X-Forwarded-For lines reach the call joined in order,
+/// so a proxy that adds its own line keeps its entry last.
+#[test]
+fn repeated_forwarded_for_lines_are_joined_in_order() {
+    let head = b"GET / HTTP/1.1\r\nX-Forwarded-For: 1.2.3.4\r\nHost: a\r\n\
+x-forwarded-for: 198.51.100.9, 203.0.113.7\r\n\r\n";
+    assert_eq!(
+        super::inbound::header(head, "x-forwarded-for").as_deref(),
+        Some("1.2.3.4, 198.51.100.9, 203.0.113.7")
+    );
+    assert_eq!(super::inbound::header(head, "origin"), None);
+}
+
+/// A server whose services all stream takes WebSocket messages only
+/// up to the largest of their caps.
+#[test]
+fn a_streaming_only_server_caps_websocket_messages_at_its_services_caps() {
+    struct Small;
+    impl crate::StreamingService for Small {
+        fn name(&self) -> &str {
+            "test.v1.Small"
+        }
+        fn call(
+            &self,
+            _: &str,
+            _: &Metadata,
+            _: crate::StreamTx,
+            _: crate::StreamRx,
+        ) -> crate::CallFuture {
+            alloc::boxed::Box::pin(async { Ok(Metadata::default()) })
+        }
+        fn max_message(&self) -> usize {
+            1000
+        }
+    }
+    let mut server = Server::new();
+    assert_eq!(server.largest_message(), MAX_MESSAGE);
+    server.register_streaming(alloc::boxed::Box::new(Small));
+    assert_eq!(server.largest_message(), 1000);
+    assert_eq!(server.accept_ws_mux().max_ws, 1016);
 }

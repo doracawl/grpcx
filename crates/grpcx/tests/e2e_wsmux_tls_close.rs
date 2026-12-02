@@ -2,7 +2,7 @@
 //! with `close_notify` after its Close frame, so the peer can tell
 //! the end from a cut connection.
 
-#![cfg(all(feature = "transport-ws-mux", feature = "transport-h2-tls"))]
+#![cfg(feature = "transport-ws-mux-tls")]
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

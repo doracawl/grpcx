@@ -43,7 +43,7 @@ mod sig_keys;
 mod x509;
 pub use hash::{Hash, Sha256, Sha384, Sha512};
 pub use mac_kdf::{Hkdf, HkdfError, Hmac, HmacError};
-pub use pem_config::CertLoadError;
+pub use pem_config::{CertLoadError, SYSTEM_ROOT_BUNDLES};
 pub use rand::{RandomError, fill_random};
 #[cfg(unix)]
 pub use reload::ReloadableTls;

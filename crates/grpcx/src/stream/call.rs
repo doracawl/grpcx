@@ -25,7 +25,8 @@ pub(crate) const OUT_CAP: usize = 64 * 1024;
 /// Unread inbound bytes past which the loop stops taking more
 /// (the receive window of a call).
 pub(crate) const IN_CAP: usize = 256 * 1024;
-/// Largest inbound message.
+/// Largest inbound message, unless the service of a server call
+/// sets its own (`StreamingService::max_message`).
 pub(crate) const MAX_MESSAGE: usize = 4 << 20;
 const FRAME_HEADER: usize = 5;
 
@@ -59,6 +60,9 @@ pub(crate) struct State {
     rx_alive: bool,
     /// The link-wide count of unread bytes this call adds to.
     budget: Option<Arc<AtomicUsize>>,
+    /// Largest message this call takes; a head declaring more
+    /// fails the call before its body is buffered.
+    max_message: usize,
 }
 
 impl Drop for State {
@@ -79,6 +83,7 @@ impl Shared {
         st.tx_alive = true;
         st.rx_alive = true;
         st.reported_allowed = IN_CAP as u64;
+        st.max_message = MAX_MESSAGE;
         Arc::new(Shared {
             st: Mutex::new(st),
             conn,
@@ -88,6 +93,15 @@ impl Shared {
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.st.lock().expect("call state")
+    }
+
+    pub(crate) fn set_max_message(&self, n: usize) {
+        self.lock().max_message = n;
+    }
+
+    #[cfg(feature = "transport-wt")]
+    pub(crate) fn max_message(&self) -> usize {
+        self.lock().max_message
     }
 
     pub(crate) fn wake_conn(&self) {
@@ -138,7 +152,7 @@ impl Shared {
     }
 
     /// Append received message bytes. `Err` when the head message
-    /// declares more than [`MAX_MESSAGE`]; the call has failed.
+    /// declares more than the call's cap; the call has failed.
     #[cfg(any(feature = "transport-ws-mux", feature = "transport-wt"))]
     pub(crate) fn push_in(&self, bytes: &[u8]) -> Result<(), ()> {
         self.fill_in(|buf| {
@@ -163,11 +177,8 @@ impl Shared {
             if let Some(b) = &st.budget {
                 b.fetch_add(n, Ordering::Relaxed);
             }
-            if st.head_len().is_some_and(|l| l > MAX_MESSAGE) {
-                st.failed = Some(RpcError::Status(Status {
-                    code: StatusCode::ResourceExhausted,
-                    message: "message exceeds the size limit".into(),
-                }));
+            if st.head_len().is_some_and(|l| l > st.max_message) {
+                st.failed = Some(too_large());
                 let w = (st.rx_waker.take(), st.tx_waker.take());
                 drop(st);
                 wake2(w);
@@ -325,6 +336,13 @@ impl Shared {
     }
 }
 
+fn too_large() -> RpcError {
+    RpcError::Status(Status {
+        code: StatusCode::ResourceExhausted,
+        message: "message exceeds the size limit".into(),
+    })
+}
+
 fn wake2(w: (Option<Waker>, Option<Waker>)) {
     if let Some(w) = w.0 {
         w.wake();
@@ -359,13 +377,20 @@ impl State {
     fn allowed(&self) -> u64 {
         let window = self.in_consumed + IN_CAP as u64;
         let head_end = self.head_len().map_or(0, |l| {
-            self.in_consumed + (FRAME_HEADER + l.min(MAX_MESSAGE)) as u64
+            self.in_consumed + (FRAME_HEADER + l.min(self.max_message)) as u64
         });
         window.max(head_end)
     }
 
     /// Pop the head message. `Some(Err)` on a compressed frame.
     pub(crate) fn pop_message(&mut self) -> Option<Result<Vec<u8>, RpcError>> {
+        // a header that arrived behind an unread message was not at the
+        // head when it came in
+        if self.head_len().is_some_and(|l| l > self.max_message) {
+            let e = too_large();
+            self.failed = Some(e.clone());
+            return Some(Err(e));
+        }
         if !self.head_ready() {
             return None;
         }
@@ -436,5 +461,41 @@ impl State {
         self.out_bytes += framed.len();
         self.out.push_back(framed);
         Some(was_empty)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn framed(len: usize) -> Vec<u8> {
+        let mut m = vec![0u8];
+        m.extend_from_slice(&(len as u32).to_be_bytes());
+        m.resize(FRAME_HEADER + len, 7);
+        m
+    }
+
+    /// A message over the cap fails the call whether its header
+    /// arrived at the head or behind a message not yet read.
+    #[test]
+    fn a_message_over_the_cap_fails_however_it_arrived() {
+        let s = Shared::new(Arc::new(Notify::new()), false);
+        s.set_max_message(8);
+        let mut both = framed(2);
+        both.extend_from_slice(&framed(9)[..FRAME_HEADER + 4]);
+        assert!(
+            s.push_in(&both).is_ok(),
+            "the header came in behind the first"
+        );
+        let mut st = s.lock();
+        assert_eq!(st.pop_message().unwrap().unwrap(), vec![7; 2]);
+        assert!(
+            matches!(st.pop_message(), Some(Err(RpcError::Status(e))) if e.code == StatusCode::ResourceExhausted)
+        );
+        assert!(st.failed().is_some());
+        drop(st);
+        let at_head = Shared::new(Arc::new(Notify::new()), false);
+        at_head.set_max_message(8);
+        assert!(at_head.push_in(&framed(9)[..FRAME_HEADER]).is_err());
     }
 }

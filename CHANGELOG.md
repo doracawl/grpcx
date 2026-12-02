@@ -53,6 +53,38 @@ pipelines or the v2 wire pipelines transparently.
 - `Server::listen_ws_mux_on_until` and `Server::listen_h3_on_until`
   serve on a listener or socket the caller bound, so a server on port
   0 has a known address before it starts.
+- `StreamChannel::connect_ws_mux_tls`: streaming calls over ws-mux on
+  TLS 1.3 (ALPN `http/1.1`, `Host` = the server name), behind feature
+  `transport-ws-mux-tls` (default; `listen_ws_mux_tls` and
+  `ConnectedChannel::connect_ws_mux_tls` moved to it from
+  `transport-h2-tls`). `StreamChannel::connect_ws_mux_at` dials an
+  address the caller resolved. `TlsTransport::client_over` wraps a
+  stream the caller connected.
+- `grpcx-crypto`: `TlsConfig::client_with_system_roots` (the PEM bundle
+  of `SSL_CERT_FILE` or the first of `SYSTEM_ROOT_BUNDLES`) and
+  `TlsConfig::client_from_pem_roots` (a pinned certificate).
+- `Peer` and `StreamingService::call_from`: a server call is told the
+  connection's remote address and the `Origin` (WebSocket upgrade or
+  WebTransport CONNECT) and `X-Forwarded-For` (WebSocket upgrade) it
+  came with. The default `call_from` calls `call`. `Peer` is
+  `#[non_exhaustive]`: outside grpcx build one from `Peer::default()`.
+  Repeated `X-Forwarded-For` lines are joined with `, ` in the order
+  they came, so the entry a proxy added on its own line stays last.
+- `StreamingService::max_message` (default `DEFAULT_MAX_MESSAGE`,
+  4 MiB): a message declaring more fails its call when its header
+  arrives at the head of the unread messages, before the body is
+  buffered (on ws-mux the stream is reset,
+  the link stays up); on ws-mux a server with only
+  streaming services also caps one WebSocket message at the largest
+  of their caps.
+- `StreamRx::closed`: waits for the peer to end its direction or the
+  call to fail without taking a message.
+
+### Fixed (streaming)
+- A plain call on a windowed ws-mux link for a service the server does
+  not have is answered at once instead of after its requests (up to
+  4 MiB) were collected.
+- `cargo check -p grpcx --no-default-features` builds without warnings.
 
 ### Fixed (WebTransport)
 - WebKit on macOS (27.2, the engine Safari uses) opens WebTransport
@@ -68,6 +100,13 @@ pipelines or the v2 wire pipelines transparently.
   draft-02 exchange.
 
 ### Changed (streaming)
+- **Breaking for `default-features = false` builds:**
+  `Server::listen_ws_mux_tls` (and `listen_ws_mux_tls_until`) and
+  `ConnectedChannel::connect_ws_mux_tls` moved from feature
+  `transport-h2-tls` to the new feature `transport-ws-mux-tls`; a build
+  that names only `transport-h2-tls` and uses them must add
+  `transport-ws-mux-tls`. `TlsTransport` now builds with either
+  feature. Default builds have both.
 - Server connection tasks (h3, WebTransport, ws-mux, tcp-mux, h2c) no
   longer wake on a polling slice (5 ms for TCP, up to 100 ms for QUIC)
   or spin with yields: they park until traffic, a streaming call's wake,

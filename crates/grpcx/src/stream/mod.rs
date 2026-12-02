@@ -47,6 +47,28 @@ pub(crate) use server::{ConnCtx, start_server_call};
 /// an OK reply, or the status to fail the call with.
 pub type CallFuture = Pin<Box<dyn Future<Output = Result<Metadata, Status>> + Send + 'static>>;
 
+/// Largest message a streaming call takes unless its service sets
+/// its own with [`StreamingService::max_message`].
+pub const DEFAULT_MAX_MESSAGE: usize = call::MAX_MESSAGE;
+
+/// Where a server call came from, as its connection saw it. The
+/// header values are the client's own words: a service trusts
+/// `forwarded_for` only from a proxy it runs (a peer address it
+/// knows). Built by the server; outside the crate start from
+/// `Peer::default()` and set the fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Peer {
+    /// The remote address of the TCP connection or QUIC path.
+    pub addr: Option<std::net::SocketAddr>,
+    /// `Origin` of the WebSocket upgrade or WebTransport CONNECT.
+    pub origin: Option<alloc::string::String>,
+    /// `X-Forwarded-For` of the WebSocket upgrade. Repeated header
+    /// lines are joined with `, ` in the order they came, so the
+    /// entry the nearest proxy added is the last one.
+    pub forwarded_for: Option<alloc::string::String>,
+}
+
 /// A service whose calls stream both ways while they run.
 /// Register with
 /// [`Server::register_streaming`](crate::Server::register_streaming);
@@ -60,6 +82,30 @@ pub trait StreamingService: Send + Sync {
     /// its own task; it reads requests from `rx`, sends replies
     /// on `tx`, and its output ends the call.
     fn call(&self, method: &str, metadata: &Metadata, tx: StreamTx, rx: StreamRx) -> CallFuture;
+
+    /// [`call`](Self::call), told where the call came from. The
+    /// server starts every call through this; the default ignores
+    /// `peer`.
+    fn call_from(
+        &self,
+        method: &str,
+        metadata: &Metadata,
+        peer: &Peer,
+        tx: StreamTx,
+        rx: StreamRx,
+    ) -> CallFuture {
+        let _ = peer;
+        self.call(method, metadata, tx, rx)
+    }
+
+    /// Largest message a call of this service takes. A message
+    /// whose header declares more fails the call before its body
+    /// is buffered; on a ws-mux connection that serves only
+    /// streaming services, the largest of their caps also bounds
+    /// one WebSocket message.
+    fn max_message(&self) -> usize {
+        DEFAULT_MAX_MESSAGE
+    }
 }
 
 /// Sending half of a streaming call.
@@ -160,6 +206,23 @@ impl StreamRx {
             Poll::Pending
         })
         .await
+    }
+
+    /// Resolves once the peer ended its direction or the call
+    /// failed, without taking a message: a handler that holds off
+    /// reading still learns at once that its peer left. Shares
+    /// the receive wake-up with [`recv`](Self::recv), so do not
+    /// wait on both at once.
+    pub async fn closed(&self) {
+        poll_fn(|cx| {
+            let mut st = self.shared.lock();
+            if st.in_end().is_some() || st.failed().is_some() {
+                return Poll::Ready(());
+            }
+            st.set_rx_waker(cx.waker());
+            Poll::Pending
+        })
+        .await;
     }
 
     /// [`recv`](Self::recv) from a thread outside any runtime.

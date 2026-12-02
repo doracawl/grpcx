@@ -6,7 +6,6 @@ edition = "2024"
 description = "proto! proc-macro for the grpcx stack — compiles .proto (editions 2023 / proto3) to typed Rust at compile time via grpcx-pb. No protoc, no build.rs, no OUT_DIR; errors carry proto-file line/col."
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/goliajp/grpcx"
-homepage = "https://github.com/goliajp/grpcx"
 documentation = "https://docs.rs/grpcx-pb-derive"
 authors = ["GOLIA K.K."]
 keywords = ["protobuf", "grpc", "proc-macro", "codegen", "tonic-build-replacement"]

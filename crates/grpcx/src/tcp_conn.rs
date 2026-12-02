@@ -19,6 +19,8 @@ pub(super) struct TaskCtx {
     pub(super) wakeups: Arc<AtomicU64>,
     #[cfg(feature = "transport-ws-mux")]
     pub(super) rt: grpcx_rt::RtHandle,
+    #[cfg(feature = "transport-ws-mux")]
+    pub(super) peer: std::net::SocketAddr,
 }
 
 /// Bytes a connection may have queued for a socket that does
@@ -59,6 +61,10 @@ pub(super) async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
     conn.attach(crate::stream::ConnCtx {
         rt: task.rt.clone(),
         wake: Arc::clone(&task.wake),
+        peer: crate::Peer {
+            addr: Some(task.peer),
+            ..crate::Peer::default()
+        },
     });
     // Passive idle GC: reap once neither inbound bytes nor a
     // served call land within max_connection_idle; checked after

@@ -8,11 +8,13 @@ use alloc::sync::Arc;
 use grpcx_rt::{Notify, RtHandle};
 
 /// What a connection loop lends its calls: the runtime their
-/// handlers run on and the signal that wakes the loop.
+/// handlers run on, the signal that wakes the loop, and where
+/// the connection comes from.
 #[derive(Clone)]
 pub(crate) struct ConnCtx {
     pub(crate) rt: RtHandle,
     pub(crate) wake: Arc<Notify>,
+    pub(crate) peer: super::Peer,
 }
 
 /// Start a call of the streaming service named `service`;
@@ -26,8 +28,9 @@ pub(crate) fn start_server_call(
 ) -> Option<Arc<Shared>> {
     let svc = server.find_streaming(service)?;
     let shared = Shared::new(Arc::clone(&cx.wake), false);
+    shared.set_max_message(svc.max_message());
     let (tx, rx) = handles(&shared);
-    let fut = svc.call(method, metadata, tx, rx);
+    let fut = svc.call_from(method, metadata, &cx.peer, tx, rx);
     let done = Arc::clone(&shared);
     cx.rt.spawn(async move {
         let end = match fut.await {

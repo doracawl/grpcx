@@ -73,7 +73,65 @@ impl TlsConfig {
     pub fn server_from_pem(cert_pem: &[u8], key_pem: &[u8]) -> Result<Self, CertLoadError> {
         server_from_pem_at(cert_pem, key_pem, now_unix()).map(|(c, _)| c)
     }
+
+    /// Client config trusting exactly the certificates in `pem`:
+    /// one pinned certificate (a test relay's self-signed one), or
+    /// a private CA.
+    ///
+    /// # Errors
+    /// [`CertLoadError::Pem`] when `pem` holds no certificate,
+    /// [`CertLoadError::BadCertificate`] when one is rejected.
+    pub fn client_from_pem_roots(pem: &[u8]) -> Result<Self, CertLoadError> {
+        let mut config = TlsConfig::client();
+        for der in pem::certificates(pem)? {
+            config
+                .add_root_cert(&der)
+                .map_err(|_| CertLoadError::BadCertificate)?;
+        }
+        Ok(config)
+    }
+
+    /// Client config trusting the system's root certificates: the
+    /// PEM bundle named by `SSL_CERT_FILE`, else the first of
+    /// [`SYSTEM_ROOT_BUNDLES`] that exists. A root in the bundle
+    /// that does not parse is skipped, as other TLS stacks do.
+    ///
+    /// # Errors
+    /// [`CertLoadError::Read`] when no bundle can be read;
+    /// [`CertLoadError::BadCertificate`] when none of its roots
+    /// is usable.
+    pub fn client_with_system_roots() -> Result<Self, CertLoadError> {
+        let env = std::env::var_os("SSL_CERT_FILE").map(PathBuf::from);
+        let path = env.unwrap_or_else(|| {
+            SYSTEM_ROOT_BUNDLES
+                .iter()
+                .map(PathBuf::from)
+                .find(|p| p.is_file())
+                .unwrap_or_else(|| PathBuf::from(SYSTEM_ROOT_BUNDLES[0]))
+        });
+        let bytes = std::fs::read(&path).map_err(|e| CertLoadError::Read {
+            path: path.clone(),
+            kind: e.kind(),
+        })?;
+        let mut config = TlsConfig::client();
+        let mut added = 0;
+        for der in pem::certificates(&bytes)? {
+            added += usize::from(config.add_root_cert(&der).is_ok());
+        }
+        if added == 0 {
+            return Err(CertLoadError::BadCertificate);
+        }
+        Ok(config)
+    }
 }
+
+/// Where systems keep their trusted roots as one PEM file: macOS,
+/// Alpine and the BSDs; Debian and Ubuntu; Fedora and RHEL.
+pub const SYSTEM_ROOT_BUNDLES: &[&str] = &[
+    "/etc/ssl/cert.pem",
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+];
 
 /// [`TlsConfig::server_from_pem`] at a given clock; also returns
 /// the leaf's validity window.

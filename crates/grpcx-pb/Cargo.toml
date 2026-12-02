@@ -10,7 +10,6 @@ edition = "2024"
 description = "`.proto` editions 2023+ importer for the grpcx stack. Translates `.proto` schemas into L7 IDL + ships a runtime wire-format shim. No libc, no serde, no prost, no protoc."
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/goliajp/grpcx"
-homepage = "https://github.com/goliajp/grpcx"
 documentation = "https://docs.rs/grpcx-pb"
 authors = ["GOLIA K.K."]
 keywords = ["protobuf", "editions", "importer", "codegen", "prost-replacement"]

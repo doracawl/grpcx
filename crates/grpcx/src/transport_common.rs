@@ -530,7 +530,7 @@ pub use connected_channel::ConnectedChannel;
 
 #[path = "tcp_transport.rs"]
 mod tcp_transport;
-pub use tcp_transport::TcpTransport;
+pub use tcp_transport::*;
 
 #[cfg(any(
     feature = "transport-h2",
@@ -547,5 +547,5 @@ pub(crate) use tcp_serve::serve_tcp_on_until;
     feature = "transport-ws-mux"
 ))]
 pub(crate) use tcp_serve::{TcpServeConn, serve_tcp_until};
-#[cfg(feature = "transport-h2-tls")]
+#[cfg(any(feature = "transport-h2-tls", feature = "transport-ws-mux-tls"))]
 pub(crate) use tcp_serve::{bind_tcp, serve_tcp_until_with};

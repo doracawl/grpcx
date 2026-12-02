@@ -84,6 +84,15 @@ async fn run_batch(
     rx: super::StreamRx,
     mut held: Held,
 ) -> OutEnd {
+    // a call for no service is answered before any request is
+    // collected for it
+    let Some(svc) = server.find_service(service) else {
+        let s = Status {
+            code: StatusCode::Unimplemented,
+            message: "unknown service".to_string(),
+        };
+        return OutEnd::Trailers(s, Metadata::default());
+    };
     let mut requests: Vec<Vec<u8>> = Vec::new();
     loop {
         match rx.recv().await {
@@ -94,13 +103,6 @@ async fn run_batch(
         }
     }
     drop(rx);
-    let Some(svc) = server.find_service(service) else {
-        let s = Status {
-            code: StatusCode::Unimplemented,
-            message: "unknown service".to_string(),
-        };
-        return OutEnd::Trailers(s, Metadata::default());
-    };
     let answer = crate::dispatch_streaming_deadline(svc, method, metadata, &requests);
     drop((requests, held));
     match answer {
