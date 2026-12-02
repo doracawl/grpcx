@@ -96,7 +96,10 @@ pipelines or the v2 wire pipelines transparently.
   stays above the limit while the socket takes none of it for 30 s
   (`Server::set_max_send_stall`) is closed, so a peer that neither
   reads nor writes no longer holds it; a peer that reads slowly stays
-  connected.
+  connected. Bytes the socket takes while the connection is parked
+  restart that 30 s instead of clearing it, so such a connection is
+  still closed when the socket then takes nothing more (it used to
+  park with no deadline and stay open).
 - With link liveness on, a ws-mux connection (client or server)
   waiting for its upgrade parks until the liveness deadline instead of
   waking every millisecond: no keepalive probe goes out before the
