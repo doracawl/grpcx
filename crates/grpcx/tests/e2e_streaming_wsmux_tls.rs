@@ -216,9 +216,11 @@ fn a_message_over_the_service_cap_fails_its_call_only() {
             r
         })
         .unwrap();
+    // the server fails the call when the header arrives and resets its
+    // stream (a ws-mux reset carries no status); the link stays up
     let r = echo_once(&ch, &[7; CAP + 1]);
     assert!(
-        matches!(&r, Err(RpcError::Status(s)) if s.code == StatusCode::ResourceExhausted),
+        matches!(&r, Err(RpcError::Transport(m)) if m.contains("reset")),
         "{r:?}"
     );
     assert_eq!(echo_once(&ch, &[7; CAP]).unwrap(), vec![7; CAP]);
