@@ -94,6 +94,9 @@ pipelines or the v2 wire pipelines transparently.
   admitted connection (`Admitted`) is dropped when the connection ends,
   so a server can count connections per source and handshakes per
   minute.
+- `Server::set_first_call_within`: a connection of the TCP serve loops
+  (not tcp-mux v2) that has started no call that long after its accept
+  is closed, by a deadline of its task.
 
 ### Fixed (streaming)
 - A plain call on a windowed ws-mux link for a service the server does

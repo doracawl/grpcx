@@ -331,4 +331,78 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         t.join().unwrap().unwrap();
     }
+
+    /// A connection that starts no call is closed at its deadline,
+    /// not kept for the idle limit.
+    #[test]
+    fn a_connection_without_a_call_is_closed_at_its_deadline() {
+        use std::io::Read;
+        let mut server = crate::Server::new();
+        server.set_first_call_within(Some(Duration::from_millis(300)));
+        server.set_max_connection_idle(Some(Duration::from_secs(600)));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let st = Arc::clone(&stop);
+        let t = std::thread::spawn(move || {
+            serve_tcp_on_until(&server, listener, &st, |s| s.accept_ws_mux())
+        });
+        let mut quiet = std::net::TcpStream::connect(addr).unwrap();
+        quiet
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let t0 = std::time::Instant::now();
+        assert_eq!(quiet.read(&mut [0u8; 16]).unwrap(), 0, "closed");
+        let took = t0.elapsed();
+        assert!(
+            took >= Duration::from_millis(250) && took < Duration::from_secs(3),
+            "{took:?}"
+        );
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap().unwrap();
+    }
+
+    struct Echo;
+
+    impl crate::Service for Echo {
+        fn name(&self) -> &str {
+            "test.Echo"
+        }
+        fn dispatch(
+            &self,
+            _: &str,
+            _: &crate::Metadata,
+            req: &[u8],
+        ) -> Result<(Vec<u8>, crate::Metadata), RpcError> {
+            Ok((req.to_vec(), crate::Metadata::default()))
+        }
+    }
+
+    /// A connection that started a call is past the deadline: it
+    /// stays open beyond it.
+    #[test]
+    fn a_connection_that_called_outlives_the_first_call_deadline() {
+        let mut server = crate::Server::new();
+        server.register(Box::new(Echo));
+        server.set_first_call_within(Some(Duration::from_millis(300)));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let stop = Arc::new(AtomicBool::new(false));
+        let st = Arc::clone(&stop);
+        let t = std::thread::spawn(move || {
+            serve_tcp_on_until(&server, listener, &st, |s| s.accept_ws_mux())
+        });
+        let mut ch = crate::ConnectedChannel::connect_ws_mux(&addr, &addr).unwrap();
+        let method = crate::Method {
+            service: "test.Echo".into(),
+            method: "Say".into(),
+            kind: crate::RpcKind::Unary,
+        };
+        let md = crate::Metadata::default();
+        assert_eq!(ch.call_unary(&method, &md, b"a").unwrap().0, b"a");
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(ch.call_unary(&method, &md, b"b").unwrap().0, b"b");
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap().unwrap();
+    }
 }

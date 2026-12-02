@@ -35,6 +35,8 @@ pub struct Server {
     wakeups: alloc::sync::Arc<core::sync::atomic::AtomicU64>,
     /// See [`set_admit`](Self::set_admit).
     admit: Option<alloc::sync::Arc<AdmitFn>>,
+    /// See [`set_first_call_within`](Self::set_first_call_within).
+    first_call_within: Option<core::time::Duration>,
 }
 
 impl Server {
@@ -85,6 +87,16 @@ impl Server {
         self.admit = Some(alloc::sync::Arc::new(admit));
     }
 
+    /// Close a connection of the TCP serve loops (h2c, h2 over TLS,
+    /// tcp-mux v1, ws-mux, ws-mux over TLS) that has started no call `within`
+    /// of its accept, TLS and WebSocket handshakes included.  A
+    /// deadline of the connection's task, not a timer of its own.
+    /// `None` (default) keeps such connections until the idle
+    /// limit, if any.
+    pub fn set_first_call_within(&mut self, within: Option<core::time::Duration>) {
+        self.first_call_within = within;
+    }
+
     #[cfg(any(
         feature = "transport-h3",
         feature = "transport-h2",
@@ -93,6 +105,15 @@ impl Server {
     ))]
     pub(crate) fn admit_fn(&self) -> Option<&AdmitFn> {
         self.admit.as_deref()
+    }
+
+    #[cfg(any(
+        feature = "transport-h2",
+        feature = "transport-tcp-mux",
+        feature = "transport-ws-mux"
+    ))]
+    pub(crate) fn first_call_within(&self) -> Option<core::time::Duration> {
+        self.first_call_within
     }
 
     // read by the serve loops only

@@ -73,6 +73,7 @@ pub(super) async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
         max_idle: server.max_connection_idle(),
         max_stall: server.max_send_stall(),
         last_active: Instant::now(),
+        first_call: server.first_call_within().map(|d| (Instant::now(), d)),
         stalled: None,
         closing: None,
         shut: false,
@@ -91,6 +92,9 @@ pub(super) async fn drive_tcp_conn<C: TcpServeConn, T: DatagramTransport>(
             return;
         };
         prev_backlog = round.backlog;
+        if round.called {
+            clocks.first_call = None;
+        }
         let Ok(wait) = clocks.wait(&round, conn.closing(), &mut t, conn.next_wait()) else {
             return; // reaped, stalled or closed: the task exits, conn drops
         };
@@ -121,6 +125,9 @@ struct Clocks {
     max_idle: Option<Duration>,
     max_stall: Duration,
     last_active: Instant,
+    /// Since when, and for how long, the connection may go without
+    /// starting a call; `None` once it started one.
+    first_call: Option<(Instant, Duration)>,
     /// Since when a full backlog has not shrunk.
     stalled: Option<Instant>,
     /// Since when the connection is closing.
@@ -147,6 +154,9 @@ impl Clocks {
         if let Some(budget) = self.max_idle {
             deadline(self.last_active, budget)?;
         }
+        if let Some((since, within)) = self.first_call {
+            deadline(since, within)?;
+        }
         if closing {
             // counted from the start of the close, not from the last
             // write: a backlog the peer never takes must not hold it
@@ -170,6 +180,8 @@ impl Clocks {
 
 struct Round {
     progressed: bool,
+    /// The connection started or served a call.
+    called: bool,
     /// Bytes still queued for the socket.
     backlog: usize,
     /// The backlog is below the limit, or smaller than the
@@ -189,6 +201,7 @@ fn serve_round<C: TcpServeConn, T: DatagramTransport>(
     let before = t.flush()?;
     let mut backlog = before;
     let mut progressed = false;
+    let mut called = false;
     let mut read = 0;
     while backlog < SEND_HIGH && read < READ_ROUND {
         let Some(chunk) = t.recv()? else { break };
@@ -205,6 +218,7 @@ fn serve_round<C: TcpServeConn, T: DatagramTransport>(
         conn.limit_output(SEND_HIGH - backlog);
         if conn.dispatch(server)? > 0 {
             progressed = true;
+            called = true;
             *last_active = Instant::now();
         }
     }
@@ -227,6 +241,7 @@ fn serve_round<C: TcpServeConn, T: DatagramTransport>(
     progressed |= backlog < before || before < prev_backlog;
     Ok(Round {
         progressed,
+        called,
         backlog,
         drained: backlog < SEND_HIGH || backlog < prev_backlog,
     })
