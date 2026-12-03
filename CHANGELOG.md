@@ -79,6 +79,47 @@ pipelines or the v2 wire pipelines transparently.
   of their caps.
 - `StreamRx::closed`: waits for the peer to end its direction or the
   call to fail without taking a message.
+- `Server::set_admit`: a check of every new connection's peer address.
+  The TCP listeners (h2c, h2 over TLS, tcp-mux v1 and v2, ws-mux,
+  ws-mux over TLS) run it at accept, before any byte of the connection
+  is read and so before its TLS handshake, and close a refused
+  connection at once. The QUIC listeners (h3, WebTransport) run it only
+  once the client's address is validated, by its first packet to the
+  connection id the server picked (RFC 9000 §8.1), after the server's
+  first TLS flight: a client Initial's source
+  address is unvalidated, and a flood of Initials with forged addresses
+  never reaches the check. Until then a QUIC connection is one of at
+  most 1024 unvalidated ones per listener, the oldest dropped for a new
+  one, so that flood can keep new clients out once it brings about 1024
+  Initials per round trip; a refused connection is dropped without a
+  word. UDS and shared memory
+  have no peer address and do not run it. The value returned for an
+  admitted connection (`Admitted`) is dropped when the connection ends,
+  so a server can count connections per source and handshakes per
+  minute.
+- `Server::set_first_call_within`: a connection that has started no
+  call that long after its accept is closed, by a deadline of its task
+  (h2c, h2 over TLS, tcp-mux v1, ws-mux, ws-mux over TLS, h3 and
+  WebTransport; not tcp-mux v2, UDS and shared memory).
+
+### Fixed (QUIC listeners)
+- A connection shares its listener's UDP socket instead of holding a
+  clone of it: as many client Initials as the process may open files
+  (256 on macOS, 1024 on Linux by default) ended the listener.
+- The task of a connection the listener dropped ends without running the
+  TLS handshake, and a listener has at most 1024 such tasks that have
+  not ended: past that it drops Initials. A flood of them used to add
+  tasks without a bound.
+- A connection task that panics is counted out like any other; its
+  entry used to stay until another datagram came for it.
+
+### Fixed (TCP serve loops)
+- An accept that fails for want of file descriptors or memory, or
+  because the client already left, no longer ends the listener (h2c, h2
+  over TLS, tcp-mux v1, ws-mux, ws-mux over TLS): it accepts again, after
+  50 ms for a shortage.
+- A connection task that panics no longer makes stopping the server wait
+  out its two seconds.
 
 ### Fixed (streaming)
 - A plain call on a windowed ws-mux link for a service the server does
@@ -979,6 +1020,17 @@ and `grpcx/ws-mux` + TLS. Project v10.0 was released 2026-06-10.
   bytes, to send before a connection's write side ends; and
   `TlsConnection::peer_closed()` — whether the peer's `close_notify`
   arrived among the bytes decrypted so far.
+- `QuicEndpoint::read_hs_in_space(bytes, space)` and `QuicSpace` — feed
+  CRYPTO bytes with the packet number space they arrived in; a
+  handshake message split across two spaces fails the handshake.
+  `grpcx-quic` uses it for every CRYPTO frame.
+
+### Changed
+- Requires rustls 0.23.47 or later.
+
+### Deprecated
+- `QuicEndpoint::read_hs` — it cannot check that a handshake message
+  stays within one packet number space; use `read_hs_in_space`.
 
 ---
 

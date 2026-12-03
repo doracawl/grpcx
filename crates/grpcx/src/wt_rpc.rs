@@ -11,7 +11,7 @@
 use crate::mux::{MUX_HEADERS, decode_header_list, decode_mux_frame};
 use crate::stream::wt::WtStreamCall;
 use crate::tcpmux::TcpMuxServerConn;
-use crate::transport_wt::{WtHandler, WtSessionIo, serve_wt_counted};
+use crate::transport_wt::{WtHandler, WtSessionIo, serve_wt_for};
 use crate::{RpcError, Server, parse_request_headers};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -90,7 +90,7 @@ impl RpcOverWt {
 
     /// Pick the kind of an opening call once its first record is
     /// whole; the bytes so far go to it.
-    fn open(&mut self, sid: u64, io: &WtSessionIo<'_>) -> Result<(), RpcError> {
+    fn open(&mut self, sid: u64, io: &mut WtSessionIo<'_>) -> Result<(), RpcError> {
         let Some(Call::Opening(raw)) = self.calls.get(&sid) else {
             return Ok(());
         };
@@ -106,6 +106,7 @@ impl RpcOverWt {
         });
         let call = match started {
             Some(shared) => {
+                io.note_call();
                 let mut s = WtStreamCall::new(shared);
                 s.feed(&raw, false)?;
                 Call::Stream(s)
@@ -162,6 +163,7 @@ fn advance_batch(
         }
         if call.mux.dispatch(server)? > 0 {
             call.answered = true;
+            io.note_call();
             for chunk in call.mux.pump(None)? {
                 call.out.extend_from_slice(&chunk);
             }
@@ -237,7 +239,7 @@ impl Server {
         tls: &TlsConfig,
         stop: &core::sync::atomic::AtomicBool,
     ) -> Result<(), RpcError> {
-        serve_wt_counted(addr, tls, WT_RPC_PATH, stop, self.wakeup_counter(), || {
+        serve_wt_for(self, addr, tls, WT_RPC_PATH, stop, || {
             RpcOverWt::new(self.clone())
         })
     }

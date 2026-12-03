@@ -4,6 +4,13 @@ use crate::{RpcError, Service, TransportKind};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+/// What a server's admission check keeps for a connection it lets
+/// in; dropped when the connection ends.
+pub type Admitted = Box<dyn core::any::Any + Send>;
+
+/// A server's admission check: see [`Server::set_admit`].
+pub type AdmitFn = dyn Fn(core::net::SocketAddr) -> Option<Admitted> + Send + Sync;
+
 /// Server-side dispatcher that owns a set of [`Service`]
 /// trait objects and accepts incoming connections.
 ///
@@ -26,6 +33,10 @@ pub struct Server {
     streaming: alloc::sync::Arc<Vec<Box<dyn crate::StreamingService>>>,
     /// Wakeups of parked connection tasks, all serve loops.
     wakeups: alloc::sync::Arc<core::sync::atomic::AtomicU64>,
+    /// See [`set_admit`](Self::set_admit).
+    admit: Option<alloc::sync::Arc<AdmitFn>>,
+    /// See [`set_first_call_within`](Self::set_first_call_within).
+    first_call_within: Option<core::time::Duration>,
 }
 
 impl Server {
@@ -43,6 +54,77 @@ impl Server {
     /// re-establishes. `None` (default) keeps them forever.
     pub fn set_max_connection_idle(&mut self, idle: Option<core::time::Duration>) {
         self.max_connection_idle = idle;
+    }
+
+    /// Check every new connection by its peer address.  The TCP
+    /// listeners (h2c, h2 over TLS, tcp-mux v1 and v2, ws-mux and
+    /// ws-mux over TLS) do it at accept, before any byte of the
+    /// connection is read and so before its TLS handshake starts.
+    /// The QUIC listeners (h3 and WebTransport) do it once the
+    /// client's address is validated, when the server has already
+    /// sent its first TLS flight.  UDS and shared memory have no
+    /// peer address and never run it.
+    ///
+    /// The source address of a client Initial is the sender's
+    /// claim, and anyone can claim any address, so a QUIC
+    /// connection is checked only when the client shows it got the
+    /// server's first flight at that address: its first packet
+    /// addressed to the connection id the server picked, which an
+    /// off-path sender cannot know (RFC 9000 §8.1).  Until then the
+    /// connection is one of at most 1024 unvalidated ones per
+    /// listener, kept apart from what the check counts: when they
+    /// are all taken the oldest is dropped for the new one, and an
+    /// unvalidated one ends at its handshake timeout (10 s).  So a
+    /// flood of forged Initials does not reach the check, but it can
+    /// keep new clients out: one is dropped when 1024 newer Initials
+    /// arrive before its answer, which takes about 1024 of them per
+    /// round trip (plus the time its task waits to run).  Connections
+    /// already validated are not affected.  grpcx sends no stateless
+    /// Retry (RFC 9000 §8.1.2), which would be the remedy.
+    ///
+    /// `None` refuses the connection: a TCP connection is closed at
+    /// once, a QUIC one is dropped without a word.  What `admit`
+    /// returns for a connection it lets in is kept until that
+    /// connection ends, so dropping it can count the connection
+    /// out.  `admit` runs on the accepting thread (the router's for
+    /// QUIC): keep it short.
+    pub fn set_admit(
+        &mut self,
+        admit: impl Fn(core::net::SocketAddr) -> Option<Admitted> + Send + Sync + 'static,
+    ) {
+        self.admit = Some(alloc::sync::Arc::new(admit));
+    }
+
+    /// Close a connection that has started no call `within` of its
+    /// accept (for QUIC, of its first Initial), its handshakes
+    /// included: on h2c, h2 over TLS, tcp-mux v1, ws-mux, ws-mux over
+    /// TLS, h3 and WebTransport, not on tcp-mux v2, UDS and shared
+    /// memory.  A QUIC client that answers keepalives is otherwise
+    /// never idle.  A deadline of the connection's task, not a timer
+    /// of its own.  `None` (default) keeps such connections until the
+    /// idle limit, if any.
+    pub fn set_first_call_within(&mut self, within: Option<core::time::Duration>) {
+        self.first_call_within = within;
+    }
+
+    #[cfg(any(
+        feature = "transport-h3",
+        feature = "transport-h2",
+        feature = "transport-tcp-mux",
+        feature = "transport-ws-mux"
+    ))]
+    pub(crate) fn admit_fn(&self) -> Option<&AdmitFn> {
+        self.admit.as_deref()
+    }
+
+    #[cfg(any(
+        feature = "transport-h3",
+        feature = "transport-h2",
+        feature = "transport-tcp-mux",
+        feature = "transport-ws-mux"
+    ))]
+    pub(crate) fn first_call_within(&self) -> Option<core::time::Duration> {
+        self.first_call_within
     }
 
     // read by the serve loops only

@@ -347,3 +347,71 @@ fn peer_cred_is_none_on_tcp() {
 
     shutdown(stop, h);
 }
+
+// ============================================================
+// Admission check: a refused connection is closed before a byte
+// is read; what an admitted one kept goes when it ends
+// ============================================================
+
+struct Live(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn the_admission_check_refuses_or_holds_a_connection() {
+    use std::io::Read;
+    use std::sync::atomic::AtomicUsize;
+    let addr = ephemeral_loopback_addr();
+    let live = Arc::new(AtomicUsize::new(0));
+    let open = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (l2, o2, st2, a2) = (live.clone(), open.clone(), stop.clone(), addr.clone());
+    let h = std::thread::spawn(move || {
+        let mut server = Server::new();
+        server.register(Box::new(TestService));
+        server.set_admit(move |_| {
+            if !o2.load(Ordering::Relaxed) {
+                return None;
+            }
+            l2.fetch_add(1, Ordering::Relaxed);
+            Some(Box::new(Live(l2.clone())))
+        });
+        let _ = server.listen_tcp_mux_v2_until(&a2, &st2);
+    });
+    let mut refused = loop {
+        if let Ok(s) = std::net::TcpStream::connect(&addr) {
+            break s;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    refused
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    assert_eq!(refused.read(&mut [0u8; 16]).unwrap(), 0, "closed at once");
+    open.store(true, Ordering::Relaxed);
+    let mut conn = connect_with_retry(&addr);
+    let (body, _) = conn
+        .call_unary(
+            "tcp_mux_v2_test.v1.Echo",
+            "unary_echo",
+            &Metadata::default(),
+            b"in",
+        )
+        .expect("unary call");
+    assert_eq!(body, b"in");
+    assert_eq!(live.load(Ordering::Relaxed), 1);
+    drop(conn);
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while live.load(Ordering::Relaxed) != 0 {
+        assert!(
+            std::time::Instant::now() < until,
+            "kept after the connection ended"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    shutdown(stop, h);
+}

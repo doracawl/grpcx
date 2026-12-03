@@ -13,7 +13,7 @@ use grpcx_crypto::TlsConfig;
 use std::net::UdpSocket;
 use std::time::Instant;
 
-struct Echo;
+pub(super) struct Echo;
 
 impl Service for Echo {
     fn name(&self) -> &str {
@@ -24,7 +24,7 @@ impl Service for Echo {
     }
 }
 
-fn configs() -> (TlsConfig, TlsConfig) {
+pub(super) fn configs() -> (TlsConfig, TlsConfig) {
     let params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
     let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let cert = params.self_signed(&kp).unwrap();
@@ -47,13 +47,13 @@ fn garbage_initial(seed: u8) -> Vec<u8> {
 }
 
 /// A bound router socket and its address.
-fn bound() -> (UdpSocket, String) {
+pub(super) fn bound() -> (UdpSocket, String) {
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
     let addr = sock.local_addr().unwrap().to_string();
     (sock, addr)
 }
 
-fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
+pub(super) fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(secs);
     while !ok() {
         assert!(Instant::now() < end, "timed out waiting for {what}");
@@ -71,7 +71,7 @@ fn ended_tasks_leave_the_table_without_further_datagrams() {
     let router = std::thread::spawn(move || {
         // each task ends after its first datagram, like a
         // connection that closed
-        serve_with(a2, &st2, &s2, |a| {
+        serve_with(a2, &st2, &s2, None, |a| {
             n2.fetch_add(1, Ordering::Relaxed);
             Some(async move {
                 let _ = a.rx.recv().await;
@@ -106,7 +106,7 @@ fn garbage_initials_time_out_and_a_real_client_still_gets_in() {
     let router = std::thread::spawn(move || {
         let mut server = Server::new();
         server.register(Box::new(Echo));
-        serve_with(a2, &st2, &s2, |a| {
+        serve_with(a2, &st2, &s2, None, |a| {
             let mut conn = server.accept_h3_with_cid(&server_tls, a.cid).ok()?;
             conn.set_handshake_timeout_us(300_000);
             let server = server.clone();
@@ -214,4 +214,134 @@ fn a_reset_call_leaves_no_state_behind() {
     run(&mut c, &mut s, &mut to_s, 6);
     assert_eq!(s.handler_mut().calls_len(), 0);
     assert_eq!(s.session_streams(), 0);
+}
+
+/// Counts the connections an admission check let in and that have
+/// not ended yet.
+pub(super) struct Live(pub(super) Arc<AtomicUsize>);
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Initials that never answer (as from forged addresses) start
+/// connections but never reach the admission check; a real client
+/// reaches it once, and what it kept is dropped with the router.
+#[test]
+fn the_check_sees_only_clients_that_validated_their_address() {
+    let (sock, addr) = bound();
+    let (client_tls, server_tls) = configs();
+    let stats = Arc::new(RouterStats::default());
+    let stop = Arc::new(AtomicBool::new(false));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let live = Arc::new(AtomicUsize::new(0));
+    let (s2, a2, st2) = (stats.clone(), sock, stop.clone());
+    let (q2, l2) = (asked.clone(), live.clone());
+    let router = std::thread::spawn(move || {
+        let admit = move |_: core::net::SocketAddr| -> Option<crate::Admitted> {
+            q2.fetch_add(1, Ordering::Relaxed);
+            l2.fetch_add(1, Ordering::Relaxed);
+            Some(Box::new(Live(Arc::clone(&l2))))
+        };
+        let mut server = Server::new();
+        server.register(Box::new(Echo));
+        serve_with(a2, &st2, &s2, Some(&admit), |a| {
+            let mut conn = server.accept_h3_with_cid(&server_tls, a.cid).ok()?;
+            conn.set_handshake_timeout_us(300_000);
+            let server = server.clone();
+            Some(crate::transport_h3::serve::drive_h3_conn(conn, a, server))
+        })
+        .unwrap();
+    });
+    let junk = UdpSocket::bind("127.0.0.1:0").unwrap();
+    wait_for("garbage connections", 10, || {
+        for i in 0..40u8 {
+            junk.send_to(&garbage_initial(i + 1), &addr).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        stats.unvalidated.load(Ordering::Relaxed) == 40
+    });
+    assert_eq!(
+        asked.load(Ordering::Relaxed),
+        0,
+        "no unvalidated address is checked"
+    );
+
+    let mut ch = crate::ConnectedChannel::connect_h3(&addr, &client_tls, "localhost").unwrap();
+    let method = Method {
+        service: "test.Echo".into(),
+        method: "Say".into(),
+        kind: RpcKind::Unary,
+    };
+    let (resp, _) = ch.call_unary(&method, &Metadata::default(), b"hi").unwrap();
+    assert_eq!(resp, b"hi");
+    assert_eq!(
+        asked.load(Ordering::Relaxed),
+        1,
+        "checked once, when validated"
+    );
+    assert_eq!(live.load(Ordering::Relaxed), 1);
+    wait_for("the garbage to time out", 5, || {
+        stats.conns.load(Ordering::Relaxed) == 1 && stats.unvalidated.load(Ordering::Relaxed) == 0
+    });
+    stop.store(true, Ordering::Relaxed);
+    router.join().unwrap();
+    assert_eq!(
+        live.load(Ordering::Relaxed),
+        0,
+        "dropped with its connection"
+    );
+    drop(ch);
+}
+
+/// More Initials than the unvalidated places, and than the files a
+/// process may open by default: the listener keeps serving and the
+/// newest client gets in.
+#[test]
+fn a_flood_past_the_unvalidated_places_leaves_the_listener_serving() {
+    const PLACES: usize = 1024;
+    let (sock, addr) = bound();
+    let (client_tls, server_tls) = configs();
+    let stats = Arc::new(RouterStats::default());
+    let stop = Arc::new(AtomicBool::new(false));
+    let (s2, a2, st2) = (stats.clone(), sock, stop.clone());
+    let router = std::thread::spawn(move || {
+        let mut server = Server::new();
+        server.register(Box::new(Echo));
+        serve_with(a2, &st2, &s2, None, |a| {
+            let conn = server.accept_h3_with_cid(&server_tls, a.cid).ok()?;
+            let server = server.clone();
+            Some(crate::transport_h3::serve::drive_h3_conn(conn, a, server))
+        })
+        .unwrap();
+    });
+    let junk = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut n = 0u32;
+    let mut flood = |count: usize| {
+        for _ in 0..count {
+            n += 1;
+            let mut d = garbage_initial(1);
+            d[6..10].copy_from_slice(&n.to_be_bytes());
+            junk.send_to(&d, &addr).unwrap();
+        }
+    };
+    wait_for("every unvalidated place to be taken", 9, || {
+        flood(50);
+        std::thread::sleep(Duration::from_millis(5));
+        stats.unvalidated.load(Ordering::Relaxed) == PLACES
+    });
+    flood(50);
+    let mut ch = crate::ConnectedChannel::connect_h3(&addr, &client_tls, "localhost").unwrap();
+    let method = Method {
+        service: "test.Echo".into(),
+        method: "Say".into(),
+        kind: RpcKind::Unary,
+    };
+    let (resp, _) = ch.call_unary(&method, &Metadata::default(), b"hi").unwrap();
+    assert_eq!(resp, b"hi");
+    assert!(stats.unvalidated.load(Ordering::Relaxed) <= PLACES);
+    stop.store(true, Ordering::Relaxed);
+    router.join().unwrap();
 }

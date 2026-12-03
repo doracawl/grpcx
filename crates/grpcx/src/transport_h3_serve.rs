@@ -6,8 +6,8 @@ use crate::{RpcError, Server};
 use grpcx_crypto::TlsConfig;
 
 /// Per-connection driver task: datagrams in from the router's
-/// inbox, replies straight out on a cloned socket (concurrent
-/// `send_to` on a shared UDP fd is kernel-safe). Between rounds
+/// inbox, replies straight out on the listener's shared socket
+/// (concurrent `send_to` on one UDP fd is kernel-safe). Between rounds
 /// it parks until a datagram, a streaming call's wake, or the
 /// next QUIC timer; with none of those an idle connection does
 /// not wake at all. Exits on conn error: one bad conn kills its
@@ -30,6 +30,8 @@ pub(crate) async fn drive_h3_conn(
     // drain and refreshed by a served call.
     let max_idle = server.max_connection_idle();
     let mut last_active = std::time::Instant::now();
+    // since when, and for how long, it may go without a call
+    let mut first_call = server.first_call_within().map(|d| (last_active, d));
     let mut next: Option<alloc::vec::Vec<u8>> = None;
     loop {
         if a.stop.load(core::sync::atomic::Ordering::Relaxed) {
@@ -37,6 +39,9 @@ pub(crate) async fn drive_h3_conn(
         }
         let mut progressed = false;
         while let Some(dg) = next.take().or_else(|| a.rx.try_recv().ok()) {
+            if a.is_dropped() {
+                return;
+            }
             progressed = true;
             last_active = std::time::Instant::now();
             let Ok(outs) = conn.pump(Some(&dg)) else {
@@ -53,13 +58,15 @@ pub(crate) async fn drive_h3_conn(
             Ok(_) => {
                 progressed = true;
                 last_active = std::time::Instant::now();
+                first_call = None;
             }
             Err(_) => return,
         }
         let mut wait = conn.next_wait();
-        if let Some(budget) = max_idle {
-            let Some(left) = budget.checked_sub(last_active.elapsed()) else {
-                return; // reaped — router removes the inbox on Closed
+        let idle = max_idle.map(|d| (last_active, d));
+        for (since, limit) in idle.into_iter().chain(first_call) {
+            let Some(left) = limit.checked_sub(since.elapsed()) else {
+                return; // reaped: the router hears of it as the task ends
             };
             wait = Some(wait.map_or(left, |w| w.min(left)));
         }
@@ -109,7 +116,7 @@ impl Server {
         tls: &TlsConfig,
         stop: &core::sync::atomic::AtomicBool,
     ) -> Result<(), RpcError> {
-        crate::quic_router::serve(sock, stop, self.wakeup_counter(), |a| {
+        crate::quic_router::serve(sock, stop, self.wakeup_counter(), self.admit_fn(), |a| {
             let conn = self.accept_h3_with_cid(tls, a.cid).ok()?;
             Some(drive_h3_conn(conn, a, self.clone()))
         })

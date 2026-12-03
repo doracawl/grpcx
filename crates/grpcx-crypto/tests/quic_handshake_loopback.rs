@@ -8,7 +8,7 @@
 //! protection in v0.6.
 
 use grpcx_crypto::TlsConfig;
-use grpcx_crypto::quic_handshake::{QuicEndpoint, QuicKeyChange, QuicVersion};
+use grpcx_crypto::quic_handshake::{QuicEndpoint, QuicKeyChange, QuicSpace, QuicVersion};
 use rcgen::{CertificateParams, KeyPair, PKCS_ED25519};
 
 const SERVER_NAME: &str = "loopback.example";
@@ -46,20 +46,29 @@ fn quic_loopback_handshake_completes() {
     // 1. drain client outbound; feed to server.
     // 2. drain server outbound; feed to client.
     // Record any KeyChange returned by either side.
+    // The bytes one write_hs returns belong to the space before the key
+    // change it reports.
+    let next = |kc: &QuicKeyChange| match kc {
+        QuicKeyChange::Handshake(_) => QuicSpace::Handshake,
+        QuicKeyChange::OneRtt(_) => QuicSpace::ApplicationData,
+    };
+    let (mut c_space, mut s_space) = (QuicSpace::Initial, QuicSpace::Initial);
     for _ in 0..16 {
         let (c2s, kc_c) = client.write_hs();
+        if !c2s.is_empty() {
+            server.read_hs_in_space(&c2s, c_space).expect("server feed");
+        }
         if let Some(kc) = kc_c {
+            c_space = next(&kc);
             client_key_changes.push(kc);
         }
-        if !c2s.is_empty() {
-            server.read_hs(&c2s).expect("server feed");
-        }
         let (s2c, kc_s) = server.write_hs();
-        if let Some(kc) = kc_s {
-            server_key_changes.push(kc);
-        }
         if !s2c.is_empty() {
-            client.read_hs(&s2c).expect("client feed");
+            client.read_hs_in_space(&s2c, s_space).expect("client feed");
+        }
+        if let Some(kc) = kc_s {
+            s_space = next(&kc);
+            server_key_changes.push(kc);
         }
         if c2s.is_empty() && s2c.is_empty() {
             break;

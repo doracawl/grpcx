@@ -19,7 +19,7 @@ use grpcx_wt::Session;
 
 #[path = "transport_wt_drive.rs"]
 mod drive;
-use drive::drive_wt_conn;
+pub(crate) use drive::drive_wt_conn;
 
 /// Idle bound announced as `max_idle_timeout` and enforced.
 const IDLE_TIMEOUT_MS: u64 = 30_000;
@@ -39,6 +39,7 @@ pub struct WtSessionIo<'a> {
     h3: &'a mut H3Connection,
     session: &'a mut Session,
     cx: Option<&'a crate::stream::ConnCtx>,
+    called: &'a mut bool,
 }
 
 fn wt_err(_: grpcx_wt::Error) -> RpcError {
@@ -83,6 +84,12 @@ impl WtSessionIo<'_> {
         self.cx
     }
 
+    /// The connection started a call: it is past the deadline for
+    /// its first one.
+    pub(crate) fn note_call(&mut self) {
+        *self.called = true;
+    }
+
     /// Release `stream` once both directions are done (or after
     /// a reset): its state goes, and a client stream's slot is
     /// granted again.
@@ -114,6 +121,8 @@ pub(crate) struct WtConn<H> {
     session: Option<Session>,
     handler: H,
     cx: Option<crate::stream::ConnCtx>,
+    /// It started a call.
+    called: bool,
 }
 
 impl<H: WtHandler> WtConn<H> {
@@ -146,6 +155,7 @@ impl<H: WtHandler> WtConn<H> {
             session: None,
             handler,
             cx: None,
+            called: false,
         })
     }
 
@@ -197,6 +207,7 @@ impl<H: WtHandler> WtConn<H> {
             h3: &mut self.conn,
             session,
             cx: self.cx.as_ref(),
+            called: &mut self.called,
         };
         self.handler.poll(&mut io)?;
         Ok(true)
@@ -236,25 +247,27 @@ where
     H: WtHandler,
     F: Fn() -> H,
 {
-    let wakeups = alloc::sync::Arc::default();
-    serve_wt_counted(addr, tls, path, stop, &wakeups, new_handler)
+    serve_wt_for(&crate::Server::new(), addr, tls, path, stop, new_handler)
 }
 
-/// [`serve_wt_until`] counting task wakeups into `wakeups`.
-pub(crate) fn serve_wt_counted<H, F>(
+/// [`serve_wt_until`] with `server`'s admission check, deadline for
+/// a first call and wakeup counter.
+pub(crate) fn serve_wt_for<H, F>(
+    server: &crate::Server,
     addr: &str,
     tls: &TlsConfig,
     path: &str,
     stop: &AtomicBool,
-    wakeups: &alloc::sync::Arc<core::sync::atomic::AtomicU64>,
     new_handler: F,
 ) -> Result<(), RpcError>
 where
     H: WtHandler,
     F: Fn() -> H,
 {
-    crate::quic_router::serve(crate::quic_router::bind_udp(addr)?, stop, wakeups, |a| {
+    let sock = crate::quic_router::bind_udp(addr)?;
+    let (wakeups, admit) = (server.wakeup_counter(), server.admit_fn());
+    crate::quic_router::serve(sock, stop, wakeups, admit, |a| {
         let c = WtConn::new(tls, a.cid, path.as_bytes(), new_handler()).ok()?;
-        Some(drive_wt_conn(c, a))
+        Some(drive_wt_conn(c, a, server.first_call_within()))
     })
 }
