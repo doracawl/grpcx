@@ -6,7 +6,7 @@ use crate::e2e::wire::Body3;
 use crate::e2e::{
     AfterHello, DeviceKey, DeviceProof, Devices, Initiator, InitiatorConfig, InitiatorMode,
     LaunchRecord, PairingOffer, ProofForm, RecordOpener, RecordSealer, RelyingParty, Responder,
-    ResponderConfig, VersionRange, WebAuthnAssertion, json, verify_assertion,
+    ResponderConfig, VersionRange, WebAuthnAssertion, verify_assertion,
 };
 use crate::secret::Secret32;
 use crate::{EcdsaP256, Ed25519KeyPair, Sig};
@@ -147,7 +147,6 @@ fn tampered_handshake(f: &Fixture, rest: &[u8]) {
 }
 
 fn webauthn(f: &Fixture, rest: &[u8]) {
-    let _ = json::object_members(rest);
     if rest.len() < 4 {
         return;
     }

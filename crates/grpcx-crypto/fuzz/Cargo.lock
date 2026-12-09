@@ -81,6 +81,7 @@ dependencies = [
  "base64-rfc4648",
  "ring",
  "rustls",
+ "webauthn-l3",
 ]
 
 [[package]]
@@ -318,6 +319,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20064672db26d7cdc89c7798c48a0fdfac8213434a1186e5ef29fd560ae223d6"
 dependencies = [
  "wit-bindgen",
+]
+
+[[package]]
+name = "webauthn-l3"
+version = "0.1.0"
+dependencies = [
+ "base64-rfc4648",
+ "ring",
 ]
 
 [[package]]
