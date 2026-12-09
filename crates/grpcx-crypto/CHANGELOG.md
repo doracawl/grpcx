@@ -36,6 +36,15 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- WebAuthn assertion checks are made by the new `webauthn-l3` crate;
+  `verify_assertion` keeps its signature. Changes in what it refuses:
+  authenticator data whose extensions are not one CBOR map, or that
+  sets BS (backup state) without BE (backup eligible), is refused as
+  `WebAuthnError::AuthenticatorData`; a non-boolean `crossOrigin` or
+  non-string `topOrigin` is now `ClientData` instead of `Origin`;
+  `clientDataJSON` with a duplicate member inside a nested object, or
+  an object or array of more than 512 entries, is refused as
+  `ClientData`. The signature counter is checked after the signature.
 - `Hmac::verify` compares tags with ring's constant-time comparison
   instead of a local loop.
 

@@ -144,6 +144,7 @@ who knows `IK_R` could otherwise tell an unknown device id
 
 ### WebAuthn checks (WebAuthn Level 3 §7.2)
 
+The checks are made by the `webauthn-l3` crate.
 `clientDataJSON` is a strict JSON object without duplicate members;
 `type == "webauthn.get"`; `challenge` equals base64url-without-padding
 of `challenge`; `origin` is one of the configured origins;
@@ -151,7 +152,8 @@ of `challenge`; `origin` is one of the configured origins;
 `authenticatorData` is at least 37 bytes, its `rpIdHash` is
 `H(rp id)`, the AT flag is clear, the ED flag is set exactly when
 bytes follow the 37 fixed ones (so with ED clear it is exactly 37
-bytes), UP and UV are set; when the stored
+bytes) and those bytes are one CBOR map, UP and UV are set, BS is set
+only together with BE; when the stored
 or the new signature counter is non-zero, the new one is greater; the
 DER signature verifies over `authenticatorData || H(clientDataJSON)`
 with the credential key. The new counter is returned for the caller

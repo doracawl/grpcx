@@ -21,7 +21,6 @@
 //! themselves.
 
 mod initiator;
-pub(crate) mod json;
 mod pairing;
 mod proof;
 mod record;

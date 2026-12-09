@@ -34,9 +34,10 @@ rustls = { workspace = true }
 # ourselves carries more risk than this dependency costs: their
 # constant-time correctness is hard to establish without outside review.
 ring = { workspace = true }
-# In-workspace stone (0 deps) — base64 for PEM certificate and key files,
-# and the WebAuthn challenge encoding.
+# In-workspace stone (0 deps) — base64 for PEM certificate and key files.
 base64-rfc4648 = { path = "../base64-rfc4648", version = "0.2.0" }
+# In-workspace stone (ring only) — the WebAuthn assertion checks.
+webauthn-l3 = { path = "../webauthn-l3", version = "0.1.0" }
 
 [dev-dependencies]
 # Test-only. `loopback_tls13` mints a self-signed cert in-memory.
