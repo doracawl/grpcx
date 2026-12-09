@@ -11,6 +11,7 @@ members = [
     "crates/byte-cursor",
     "crates/http1-syntax",
     "crates/sha1-rfc3174",
+    "crates/webauthn-l3",
     # grpcx-* layered stack.
     "crates/grpcx-io",
     "crates/grpcx-rt",
@@ -40,6 +41,7 @@ exclude = [
     "crates/grpcx-h3/fuzz",
     "crates/grpcx-wt/fuzz",
     "crates/grpcx-idl/fuzz",
+    "crates/webauthn-l3/fuzz",
 ]
 
 # Zero external dependencies for runtime code — by design.

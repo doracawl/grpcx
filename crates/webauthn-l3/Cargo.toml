@@ -1,0 +1,30 @@
+[package]
+name = "webauthn-l3"
+version = "0.1.0"
+edition = "2024"
+description = "WebAuthn Level 3 relying-party verification — registration and assertion checks, option JSON, a strict CBOR reader and COSE keys (ES256, ES384, RS256, Ed25519). No web framework, no serialization framework; signature checks use ring."
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/goliajp/stones"
+documentation = "https://docs.rs/webauthn-l3"
+authors = ["GOLIA K.K."]
+keywords = ["webauthn", "passkey", "fido2", "cbor", "cose"]
+categories = ["authentication", "cryptography", "no-std"]
+readme = "README.md"
+
+[lints]
+workspace = true
+
+[dependencies]
+# Signature verification (ECDSA P-256 / P-384, RSA PKCS#1 v1.5,
+# Ed25519), SHA-256 and the system random source.
+ring = { workspace = true }
+base64-rfc4648 = { path = "../base64-rfc4648", version = "0.2.0" }
+
+[features]
+# A software authenticator and fixed vectors for tests of code that
+# uses this crate. Not for production.
+soft-authenticator = []
+
+[dev-dependencies]
+# the crate's own tests use the software authenticator
+webauthn-l3 = { path = ".", features = ["soft-authenticator"] }
