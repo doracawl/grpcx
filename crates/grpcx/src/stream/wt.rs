@@ -7,7 +7,7 @@
 use super::call::Shared;
 use super::mux::MuxCall;
 use crate::RpcError;
-use crate::mux::decode_mux_frame;
+use crate::mux::{MUX_DATA, MUX_HEADERS, decode_mux_frame};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -20,19 +20,19 @@ pub(crate) struct WtStreamCall {
     buf: Vec<u8>,
     peer_fin: bool,
     fin_sent: bool,
-    /// The request headers (the first record) were read to start
-    /// the call.
-    headers_seen: bool,
+    /// On the server the dispatch path already read the request headers.
+    skip_request_headers: bool,
 }
 
 impl WtStreamCall {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
+        let client = shared.client;
         WtStreamCall {
-            call: MuxCall::new(shared, false, false),
+            call: MuxCall::new(shared, client, false),
             buf: Vec::new(),
             peer_fin: false,
             fin_sent: false,
-            headers_seen: false,
+            skip_request_headers: !client,
         }
     }
 
@@ -59,10 +59,10 @@ impl WtStreamCall {
             }
             let rec = &self.buf[used + 4..used + 4 + len];
             let (sid, ty, end, payload) = decode_mux_frame(rec)?;
-            if sid == 1 && ty == crate::mux::MUX_HEADERS && !self.headers_seen {
-                self.headers_seen = true;
+            if sid == 1 && ty == MUX_HEADERS && self.skip_request_headers {
+                self.skip_request_headers = false;
                 if end {
-                    self.call.on_frame(crate::mux::MUX_DATA, true, &[])?;
+                    self.call.on_frame(MUX_DATA, true, &[])?;
                 }
             } else if sid == 1 {
                 self.call.on_frame(ty, end, payload)?;
@@ -72,8 +72,8 @@ impl WtStreamCall {
         self.buf.drain(..used);
         if fin && !self.peer_fin {
             self.peer_fin = true;
-            // a stream that ends without END_STREAM ends the request
-            self.call.on_frame(crate::mux::MUX_DATA, true, &[])?;
+            // a bare FIN goes through the mux end-of-stream rules
+            self.call.on_frame(MUX_DATA, true, &[])?;
         }
         Ok(())
     }
@@ -85,8 +85,7 @@ impl WtStreamCall {
         self.call.produce(1, room, &mut frames);
         let mut out = Vec::new();
         for f in frames {
-            out.extend_from_slice(&(f.len() as u32).to_be_bytes());
-            out.extend_from_slice(&f);
+            append_record(&mut out, &f);
         }
         let fin = self.call.out_done && !self.fin_sent;
         self.fin_sent |= fin;
@@ -105,4 +104,9 @@ impl WtStreamCall {
         self.fin_sent = true;
         self.peer_fin = true;
     }
+}
+
+pub(crate) fn append_record(out: &mut Vec<u8>, frame: &[u8]) {
+    out.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+    out.extend_from_slice(frame);
 }

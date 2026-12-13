@@ -11,11 +11,12 @@
 use crate::mux::{MUX_HEADERS, decode_header_list, decode_mux_frame};
 use crate::stream::wt::WtStreamCall;
 use crate::tcpmux::TcpMuxServerConn;
-use crate::transport_wt::{WtHandler, WtSessionIo, serve_wt_for};
+use crate::transport_wt::{WtHandler, WtSessionIo, serve_wt_on};
 use crate::{RpcError, Server, parse_request_headers};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::AtomicBool;
 use grpcx_crypto::TlsConfig;
 
 /// The path `listen_wt` serves; browsers connect to
@@ -23,7 +24,7 @@ use grpcx_crypto::TlsConfig;
 pub const WT_RPC_PATH: &str = "/grpcx";
 
 /// Largest first record read as request headers.
-const MAX_HEADERS_RECORD: usize = 64 * 1024;
+pub(crate) const MAX_HEADERS_RECORD: usize = 64 * 1024;
 
 struct Batch {
     mux: TcpMuxServerConn,
@@ -237,9 +238,24 @@ impl Server {
         &self,
         addr: &str,
         tls: &TlsConfig,
-        stop: &core::sync::atomic::AtomicBool,
+        stop: &AtomicBool,
     ) -> Result<(), RpcError> {
-        serve_wt_for(self, addr, tls, WT_RPC_PATH, stop, || {
+        let socket = crate::quic_router::bind_udp(addr)?;
+        self.listen_wt_on_until(socket, tls, stop)
+    }
+
+    /// Serve WebTransport RPCs on an already-bound UDP socket until
+    /// `stop` flips true.
+    ///
+    /// # Errors
+    /// The socket could not be configured or its receive loop failed.
+    pub fn listen_wt_on_until(
+        &self,
+        socket: std::net::UdpSocket,
+        tls: &TlsConfig,
+        stop: &AtomicBool,
+    ) -> Result<(), RpcError> {
+        serve_wt_on(self, socket, tls, WT_RPC_PATH, stop, || {
             RpcOverWt::new(self.clone())
         })
     }
@@ -247,7 +263,7 @@ impl Server {
     /// [`listen_wt_until`](Self::listen_wt_until) without a
     /// stop flag — serves forever.
     pub fn listen_wt(&self, addr: &str, tls: &TlsConfig) -> Result<(), RpcError> {
-        let stop = core::sync::atomic::AtomicBool::new(false);
+        let stop = AtomicBool::new(false);
         self.listen_wt_until(addr, tls, &stop)
     }
 }
