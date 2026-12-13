@@ -10,6 +10,7 @@
 use super::DatagramTransport;
 #[cfg(any(
     target_os = "linux",
+    target_os = "android",
     target_os = "macos",
     target_os = "ios",
     target_os = "freebsd"
@@ -34,6 +35,7 @@ pub struct TcpTransport {
     /// [`DatagramTransport::wait_readable`].
     #[cfg(any(
         target_os = "linux",
+        target_os = "android",
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -42,6 +44,7 @@ pub struct TcpTransport {
     /// Same for a blocking send waiting for room.
     #[cfg(any(
         target_os = "linux",
+        target_os = "android",
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -70,6 +73,7 @@ impl TcpTransport {
             out_pos: 0,
             #[cfg(any(
                 target_os = "linux",
+                target_os = "android",
                 target_os = "macos",
                 target_os = "ios",
                 target_os = "freebsd"
@@ -77,6 +81,7 @@ impl TcpTransport {
             parker: None,
             #[cfg(any(
                 target_os = "linux",
+                target_os = "android",
                 target_os = "macos",
                 target_os = "ios",
                 target_os = "freebsd"
@@ -105,6 +110,7 @@ impl TcpTransport {
     fn wait_writable(&mut self, timeout: Duration) -> Result<(), RpcError> {
         #[cfg(any(
             target_os = "linux",
+            target_os = "android",
             target_os = "macos",
             target_os = "ios",
             target_os = "freebsd"
@@ -121,6 +127,7 @@ impl TcpTransport {
         }
         #[cfg(not(any(
             target_os = "linux",
+            target_os = "android",
             target_os = "macos",
             target_os = "ios",
             target_os = "freebsd"
@@ -204,6 +211,7 @@ impl DatagramTransport for TcpTransport {
 
     #[cfg(any(
         target_os = "linux",
+        target_os = "android",
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"

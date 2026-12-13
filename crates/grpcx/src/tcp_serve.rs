@@ -10,6 +10,7 @@
 
 #[cfg(any(
     target_os = "linux",
+    target_os = "android",
     target_os = "macos",
     target_os = "ios",
     target_os = "freebsd"
@@ -153,6 +154,7 @@ where
     let mut wakes: Vec<Weak<Notify>> = Vec::new();
     #[cfg(any(
         target_os = "linux",
+        target_os = "android",
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -209,6 +211,7 @@ where
         // (or one stall slice — bounds stop latency).
         #[cfg(any(
             target_os = "linux",
+            target_os = "android",
             target_os = "macos",
             target_os = "ios",
             target_os = "freebsd"
@@ -225,6 +228,7 @@ where
         }
         #[cfg(not(any(
             target_os = "linux",
+            target_os = "android",
             target_os = "macos",
             target_os = "ios",
             target_os = "freebsd"
