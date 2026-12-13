@@ -28,6 +28,8 @@ mod server;
 mod ws_client;
 #[cfg(feature = "transport-wt")]
 pub(crate) mod wt;
+#[cfg(feature = "transport-wt")]
+mod wt_client;
 
 use crate::{Metadata, RpcError, Status};
 use alloc::boxed::Box;

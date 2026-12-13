@@ -247,14 +247,15 @@ where
     H: WtHandler,
     F: Fn() -> H,
 {
-    serve_wt_for(&crate::Server::new(), addr, tls, path, stop, new_handler)
+    let socket = crate::quic_router::bind_udp(addr)?;
+    serve_wt_on(&crate::Server::new(), socket, tls, path, stop, new_handler)
 }
 
 /// [`serve_wt_until`] with `server`'s admission check, deadline for
 /// a first call and wakeup counter.
-pub(crate) fn serve_wt_for<H, F>(
+pub(crate) fn serve_wt_on<H, F>(
     server: &crate::Server,
-    addr: &str,
+    socket: std::net::UdpSocket,
     tls: &TlsConfig,
     path: &str,
     stop: &AtomicBool,
@@ -264,9 +265,8 @@ where
     H: WtHandler,
     F: Fn() -> H,
 {
-    let sock = crate::quic_router::bind_udp(addr)?;
     let (wakeups, admit) = (server.wakeup_counter(), server.admit_fn());
-    crate::quic_router::serve(sock, stop, wakeups, admit, |a| {
+    crate::quic_router::serve(socket, stop, wakeups, admit, |a| {
         let c = WtConn::new(tls, a.cid, path.as_bytes(), new_handler()).ok()?;
         Some(drive_wt_conn(c, a, server.first_call_within()))
     })
