@@ -331,12 +331,18 @@ pub struct UdpTransport {
     /// `UDP_BATCH x UDP_BATCH_SLOT` is too big to stack
     /// per call, and re-zeroing it per call was pure
     /// waste).
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "android"
+    ))]
     batch_buf: Box<[u8]>,
     /// Reactor handle for the idle park; built on first
     /// [`DatagramTransport::wait_readable`].
     #[cfg(any(
         target_os = "linux",
+        target_os = "android",
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -347,14 +353,24 @@ pub struct UdpTransport {
 /// Per-call batch width for the batch syscalls.
 /// 8 covers a full 64 KiB burst at the default-sysctl
 /// budget (9 000 ⇒ 8 datagrams) in one syscall.
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "android"
+))]
 const UDP_BATCH: usize = 8;
 /// Per-slot receive buffer — the largest datagram UDP can
 /// carry at all (u16 length), so a raised
 /// `net.inet.udp.maxdgram` sysctl (default 9 216) never
 /// truncates a batch receive. 8 × 64 KiB = the same 512 KiB
 /// footprint as the previous 32 × 16 KiB layout.
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "android"
+))]
 const UDP_BATCH_SLOT: usize = 65535;
 
 impl UdpTransport {
@@ -375,10 +391,16 @@ impl UdpTransport {
             peer,
             buf: Box::new([0u8; 65535]),
             connected: false,
-            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
+            #[cfg(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "linux",
+                target_os = "android"
+            ))]
             batch_buf: vec![0u8; UDP_BATCH * UDP_BATCH_SLOT].into_boxed_slice(),
             #[cfg(any(
                 target_os = "linux",
+                target_os = "android",
                 target_os = "macos",
                 target_os = "ios",
                 target_os = "freebsd"
@@ -453,7 +475,12 @@ impl DatagramTransport for UdpTransport {
 
     /// Darwin `sendmsg_x` / Linux `sendmmsg`: one syscall
     /// per batch instead of one `sendto` each.
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "android"
+    ))]
     fn send_batch(&mut self, datagrams: &[Vec<u8>]) -> Result<(), RpcError> {
         if !self.connected {
             for d in datagrams {
@@ -482,7 +509,12 @@ impl DatagramTransport for UdpTransport {
 
     /// Darwin `recvmsg_x` / Linux `recvmmsg`: one syscall
     /// pulls up to a batch of datagrams.
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "android"
+    ))]
     fn recv_batch(&mut self, out: &mut Vec<Vec<u8>>) -> Result<usize, RpcError> {
         if !self.connected {
             // Unconnected = still peer-locking; take the
@@ -519,6 +551,7 @@ impl DatagramTransport for UdpTransport {
 
     #[cfg(any(
         target_os = "linux",
+        target_os = "android",
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"

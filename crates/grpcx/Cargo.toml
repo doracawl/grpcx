@@ -131,7 +131,7 @@ grpcx-rt = { path = "../grpcx-rt", version = "1.0.0", optional = true }
 # with a wired selector backend: others keep the
 # yield-once trait default. Rides every socket-transport
 # feature (h3 / h2 / tcp-mux).
-[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", target_os = "freebsd"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "freebsd"))'.dependencies]
 grpcx-io = { path = "../grpcx-io", version = "1.4.0", optional = true }
 
 [dev-dependencies]

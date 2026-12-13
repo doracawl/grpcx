@@ -200,6 +200,7 @@ where
     let mut buf = vec![0u8; 65535];
     #[cfg(any(
         target_os = "linux",
+        target_os = "android",
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -269,6 +270,7 @@ where
         if !progressed {
             #[cfg(any(
                 target_os = "linux",
+                target_os = "android",
                 target_os = "macos",
                 target_os = "ios",
                 target_os = "freebsd"
@@ -284,6 +286,7 @@ where
             }
             #[cfg(not(any(
                 target_os = "linux",
+                target_os = "android",
                 target_os = "macos",
                 target_os = "ios",
                 target_os = "freebsd"
