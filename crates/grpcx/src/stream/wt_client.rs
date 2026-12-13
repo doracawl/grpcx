@@ -1,4 +1,4 @@
-use super::client::{Link, Liveness, StreamChannel};
+use super::client::{Link, Liveness};
 use super::wt::WtStreamCall;
 use crate::quic_router::wait_until;
 use crate::transport_h3::map_h3;
@@ -9,72 +9,18 @@ use grpcx_quic::{QuicConnection, StreamId, TransportParams};
 use grpcx_wt::Session;
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::UdpSocket;
 use std::os::fd::AsRawFd;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+#[path = "wt_client_connect.rs"]
+mod connect;
 #[path = "wt_client_streams.rs"]
 mod streams;
 use streams::{advance_call, open_call};
 
-const CONNECT_WITHIN: Duration = Duration::from_secs(10);
 const READS_PER_ROUND: usize = 64;
-const DEFAULT_LIVENESS: Liveness = Liveness {
-    keepalive: Duration::from_secs(10),
-    idle_timeout: Duration::from_secs(30),
-};
-
-impl StreamChannel {
-    /// Connect over UDP to a grpcx WebTransport server at `addr`
-    /// (`host:port`). TLS verifies `server_name` against the roots
-    /// supplied in `tls`. The channel uses the server's
-    /// [gRPC WebTransport path](WT_RPC_PATH) and one bidirectional
-    /// WebTransport stream for each RPC.
-    ///
-    /// # Errors
-    /// The UDP socket or QUIC client could not be set up. TLS and
-    /// WebTransport handshake failures surface on the calls.
-    pub fn connect_wt(
-        addr: &str,
-        tls: &TlsConfig,
-        server_name: &str,
-        liveness: Option<Liveness>,
-    ) -> Result<Self, RpcError> {
-        let (socket, peer) = connect_udp(addr)?;
-        let authority = if server_name.parse::<std::net::Ipv6Addr>().is_ok() {
-            format!("[{server_name}]:{}", peer.port())
-        } else {
-            format!("{server_name}:{}", peer.port())
-        };
-        let driver = WtClient::new(tls, server_name, liveness.unwrap_or(DEFAULT_LIVENESS))?;
-        let connect_authority = authority.clone();
-        Self::spawn(&authority, "grpcx-stream-wt", move |link| {
-            grpcx_rt::block_on(driver.drive(link, socket, &connect_authority));
-        })
-    }
-}
-
-fn connect_udp(addr: &str) -> Result<(UdpSocket, SocketAddr), RpcError> {
-    let addresses = addr
-        .to_socket_addrs()
-        .map_err(|_| RpcError::Transport("udp: address resolution failed"))?;
-    for peer in addresses {
-        let bind_addr = if peer.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        };
-        if let Ok(socket) = UdpSocket::bind(bind_addr)
-            .and_then(|socket| socket.connect(peer).map(|()| socket))
-            .and_then(|socket| socket.set_nonblocking(true).map(|()| socket))
-        {
-            return Ok((socket, peer));
-        }
-    }
-    Err(RpcError::Transport("udp: connect failed"))
-}
 
 struct WtClient {
     h3: Connection,
@@ -87,8 +33,6 @@ struct WtClient {
 impl WtClient {
     fn new(tls: &TlsConfig, name: &str, liveness: Liveness) -> Result<Self, RpcError> {
         let micros = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
-        let mut tls = tls.clone();
-        tls.set_alpn(&[b"h3"]);
         let idle_timeout_us = micros(liveness.idle_timeout);
         let idle_timeout_ms = if idle_timeout_us == u64::MAX {
             0
@@ -96,7 +40,7 @@ impl WtClient {
             idle_timeout_us / 1_000
         };
         let params = TransportParams::default().encode_with_max_idle_timeout(idle_timeout_ms);
-        let quic = QuicConnection::new_client(&tls, name, params)
+        let quic = QuicConnection::new_client(tls, name, params)
             .map_err(|_| RpcError::Transport("quic client construction failed"))?;
         let settings = Settings {
             enable_connect_protocol: true,
@@ -116,7 +60,13 @@ impl WtClient {
         })
     }
 
-    async fn drive(mut self, link: Arc<Link>, socket: UdpSocket, authority: &str) {
+    async fn drive(
+        &mut self,
+        link: &Link,
+        socket: &UdpSocket,
+        authority: &str,
+        connect_deadline: Instant,
+    ) -> RpcError {
         let fd = socket.as_raw_fd();
         let error = loop {
             if link.stop.load(Ordering::Acquire) {
@@ -124,11 +74,11 @@ impl WtClient {
             }
             let connecting = !link.ready.load(Ordering::Relaxed);
             let connect_left =
-                connecting.then(|| CONNECT_WITHIN.saturating_sub(self.epoch.elapsed()));
+                connecting.then(|| connect_deadline.saturating_duration_since(Instant::now()));
             if connect_left == Some(Duration::ZERO) {
                 break RpcError::Transport("wt: handshake timed out");
             }
-            match self.round(&link, &socket, authority) {
+            match self.round(link, socket, authority) {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(error) => break error,
@@ -149,15 +99,18 @@ impl WtClient {
             }
             link.wakeups.fetch_add(1, Ordering::Relaxed);
         };
-        link.die(error.clone());
-        for call in self.calls.values_mut() {
-            call.fail(error.clone());
-        }
         if let Some(session) = &mut self.session
             && session.is_ready()
             && session.close(&mut self.h3, 0, b"").is_ok()
         {
-            let _ = self.pump(&socket, None);
+            let _ = self.pump(socket, None);
+        }
+        error
+    }
+
+    fn fail_calls(&mut self, error: &RpcError) {
+        for call in self.calls.values_mut() {
+            call.fail(error.clone());
         }
     }
 
