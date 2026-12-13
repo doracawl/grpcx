@@ -118,6 +118,26 @@ fn open(channel: &StreamChannel, name: &str) -> (StreamTx, StreamRx) {
     channel.open(&method, &Metadata::default()).unwrap()
 }
 
+// a refused handshake may end the connection before or after the call is opened
+fn refused(channel: &StreamChannel) {
+    let method = Method {
+        service: SERVICE.into(),
+        method: "Echo".into(),
+        kind: RpcKind::BidirectionalStreaming,
+    };
+    let failure = match channel.open(&method, &Metadata::default()) {
+        Ok((_tx, rx)) => {
+            grpcx_rt::block_on(async { grpcx_rt::timeout(WITHIN, rx.recv()).await.unwrap() })
+                .map(|_| ())
+        }
+        Err(e) => Err(e),
+    };
+    assert!(
+        matches!(failure, Err(RpcError::Transport(_))),
+        "{failure:?}"
+    );
+}
+
 async fn round_trip(tx: &StreamTx, rx: &StreamRx, message: &[u8]) {
     tx.send(message).await.unwrap();
     assert_eq!(rx.recv().await.unwrap().as_deref(), Some(message));
@@ -193,14 +213,7 @@ fn native_client_rejects_an_untrusted_server_and_wrong_name() {
         (&server.tls, "wrong.example.test"),
     ] {
         let channel = StreamChannel::connect_wt(&server.addr, tls, name, None).unwrap();
-        let (_tx, rx) = open(&channel, "Echo");
-        grpcx_rt::block_on(async {
-            let failure = grpcx_rt::timeout(WITHIN, rx.recv()).await.unwrap();
-            assert!(
-                matches!(failure, Err(RpcError::Transport(_))),
-                "{failure:?}"
-            );
-        });
+        refused(&channel);
         assert!(!channel.is_ready());
     }
 }
@@ -258,20 +271,16 @@ fn native_client_trusts_the_server_through_a_platform_verifier() {
         }))
         .unwrap();
         let channel = StreamChannel::connect_wt(&server.addr, &tls, NAME, None).unwrap();
-        let (tx, rx) = open(&channel, "Echo");
-        grpcx_rt::block_on(async {
-            if accept {
+        if accept {
+            let (tx, rx) = open(&channel, "Echo");
+            grpcx_rt::block_on(async {
                 grpcx_rt::timeout(WITHIN, round_trip(&tx, &rx, b"verified"))
                     .await
                     .unwrap();
-            } else {
-                let failure = grpcx_rt::timeout(WITHIN, rx.recv()).await.unwrap();
-                assert!(
-                    matches!(failure, Err(RpcError::Transport(_))),
-                    "{failure:?}"
-                );
-            }
-        });
+            });
+        } else {
+            refused(&channel);
+        }
         assert_eq!(channel.is_ready(), accept);
     }
     assert_eq!(calls.load(Ordering::Relaxed), 2);
