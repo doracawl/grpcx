@@ -14,7 +14,7 @@
 
 extern crate std;
 
-use crate::{TlsConfig, TlsError, tls_impl};
+use crate::{CertRejected, TlsConfig, TlsError, cert_verifier, tls_impl};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use rustls::pki_types::ServerName;
@@ -30,6 +30,7 @@ pub use rustls::quic::Version as QuicVersion;
 /// or `ServerConnection`.
 pub struct QuicEndpoint {
     inner: ConnInner,
+    rejection: Option<CertRejected>,
 }
 
 enum ConnInner {
@@ -150,6 +151,7 @@ impl QuicEndpoint {
             .map_err(tls_impl::map_rustls_error)?;
         Ok(Self {
             inner: ConnInner::Client(Box::new(conn)),
+            rejection: None,
         })
     }
 
@@ -164,6 +166,7 @@ impl QuicEndpoint {
             .map_err(tls_impl::map_rustls_error)?;
         Ok(Self {
             inner: ConnInner::Server(Box::new(conn)),
+            rejection: None,
         })
     }
 
@@ -187,7 +190,18 @@ impl QuicEndpoint {
             ConnInner::Client(c) => c.read_hs_in_space(bytes, space),
             ConnInner::Server(c) => c.read_hs_in_space(bytes, space),
         }
-        .map_err(tls_impl::map_rustls_error)
+        .map_err(|e| {
+            self.rejection = cert_verifier::rejection_of(&e);
+            tls_impl::map_rustls_error(e)
+        })
+    }
+
+    /// The reason the client config's [`crate::CertVerifier`] gave for
+    /// refusing the server's chain, once
+    /// [`Self::read_hs_in_space`] has failed with
+    /// [`TlsError::BadCert`] because of it.
+    pub fn cert_rejection(&self) -> Option<&CertRejected> {
+        self.rejection.as_ref()
     }
 
     /// Feed inbound handshake bytes without saying their packet number

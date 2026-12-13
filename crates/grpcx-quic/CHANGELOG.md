@@ -7,7 +7,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-(see [1.9.1] below)
+### Added
+
+- `Connection::cert_rejection`: the reason the client TLS config's
+  certificate verifier gave when it refused the server's chain.
 
 ## [1.9.1] - 2026-06-12
 

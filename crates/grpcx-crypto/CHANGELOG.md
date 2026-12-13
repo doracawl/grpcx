@@ -9,6 +9,13 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `CertVerifier` and `TlsConfig::set_cert_verifier`: a client config
+  can hand the server's certificate chain (DER, leaf first) and the
+  server name to a platform verifier instead of the root store. The
+  handshake signature is still checked against the leaf's key. A
+  refusal fails the handshake with `TlsError::BadCert`; its
+  `CertRejected` reason is read with `ClientHandshake::cert_rejection`
+  or `QuicEndpoint::cert_rejection`.
 - `e2e`: an end-to-end encrypted channel through an untrusted relay.
   SIGMA-I style handshake (X25519 ephemeral keys, Ed25519 responder
   identity, ECDSA P-256 device key that may stay in a hardware store

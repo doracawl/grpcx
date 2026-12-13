@@ -18,6 +18,7 @@ use crate::varint::MAX_VARINT;
 use crate::wire::{ack_frame_from_ranges, build_long_packet, parse_long_packet, peek_long_header};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use grpcx_crypto::CertRejected;
 use grpcx_crypto::quic_handshake::QuicSpace;
 
 /// CRYPTO bytes per handshake-plane packet: keeps every
@@ -77,6 +78,13 @@ impl CryptoLevel {
 }
 
 impl Connection {
+    /// The reason the client TLS config's certificate verifier gave
+    /// for refusing the server's chain, once the handshake has
+    /// failed with [`Error::BadCrypto`] because of it.
+    pub fn cert_rejection(&self) -> Option<&CertRejected> {
+        self.endpoint.cert_rejection()
+    }
+
     /// Queue TLS output at the level TLS is writing at.
     pub(super) fn send_crypto(&mut self, bytes: &[u8]) {
         match self.tls_tx_level {
