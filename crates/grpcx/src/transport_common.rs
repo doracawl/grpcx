@@ -109,6 +109,7 @@ pub trait DatagramTransport {
 /// never sleep in.
 #[cfg(any(
     target_os = "linux",
+    target_os = "android",
     target_os = "macos",
     target_os = "ios",
     target_os = "freebsd"
@@ -120,6 +121,7 @@ pub(crate) struct FdParker {
 
 #[cfg(any(
     target_os = "linux",
+    target_os = "android",
     target_os = "macos",
     target_os = "ios",
     target_os = "freebsd"
