@@ -29,6 +29,8 @@ pub mod __fuzz_helpers;
 
 pub mod quic_handshake;
 
+mod cert_verifier;
+mod client_handshake;
 pub mod e2e;
 mod e2e_fuzz;
 mod hash;
@@ -41,6 +43,8 @@ mod reload;
 mod secret;
 mod sig_keys;
 mod x509;
+pub use cert_verifier::{CertRejected, CertVerifier};
+pub use client_handshake::ClientHandshake;
 pub use hash::{Hash, Sha256, Sha384, Sha512};
 pub use mac_kdf::{Hkdf, HkdfError, Hmac, HmacError};
 pub use pem_config::{CertLoadError, SYSTEM_ROOT_BUNDLES};
@@ -612,43 +616,6 @@ impl TlsConfig {
     /// loopback handshake test can trust a self-signed cert.
     pub fn add_root_cert(&mut self, cert_der: &[u8]) -> Result<(), TlsError> {
         self.inner.add_root_cert(cert_der)
-    }
-}
-
-/// In-progress TLS 1.3 client handshake. Drives the handshake state
-/// machine by alternately taking outbound handshake bytes and feeding
-/// inbound ones until it transitions into a [`TlsConnection`].
-pub struct ClientHandshake {
-    inner: tls_impl::ConnInner,
-}
-
-impl ClientHandshake {
-    /// Begin a handshake against `server_name`.
-    pub fn new(config: &TlsConfig, server_name: &str) -> Result<Self, TlsError> {
-        Ok(Self {
-            inner: tls_impl::ConnInner::new_client(&config.inner, server_name)?,
-        })
-    }
-    /// Drain pending outbound handshake bytes.
-    pub fn take_handshake_bytes(&mut self) -> Vec<u8> {
-        self.inner.take_wire_bytes()
-    }
-    /// Feed inbound handshake bytes from the peer.
-    pub fn process_handshake_bytes(&mut self, bytes: &[u8]) -> Result<(), TlsError> {
-        self.inner.feed_wire_bytes(bytes)
-    }
-    /// `true` once the handshake has completed —
-    /// [`into_connection`](Self::into_connection) will succeed.
-    /// (`into_connection` consumes self even on failure, so a
-    /// network-driven loop needs this query to know when to
-    /// promote.)
-    pub fn is_complete(&self) -> bool {
-        self.inner.is_complete()
-    }
-    /// If the handshake has completed, consume self and return the
-    /// established connection.
-    pub fn into_connection(self) -> Result<TlsConnection, TlsError> {
-        self.inner.promote_to_connection()
     }
 }
 

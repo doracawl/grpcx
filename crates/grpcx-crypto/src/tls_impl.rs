@@ -2,6 +2,7 @@
 //! public TLS wrapper types.
 
 use super::TlsError;
+use crate::cert_verifier::{CertRejected, CertVerifier, PlatformVerifier, rejection_of};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
@@ -17,13 +18,14 @@ mod close;
 /// and ALPN list so we can rebuild a fresh `Arc<ClientConfig>` per
 /// handshake (rustls's `ClientConfig` is immutable post-construction;
 /// rebuilding lets `add_root_cert` work as an ergonomic setter on
-/// the wrapper). The server side is `Arc<ServerConfig>` directly
+/// the wrapper). A set `verifier` replaces the roots. The server side is `Arc<ServerConfig>` directly
 /// since ALPN is mutable in place via `Arc::make_mut` and the cert
 /// chain is set at construction.
 #[derive(Clone)]
 pub(super) enum ConfigInner {
     Client {
         roots: RootCertStore,
+        verifier: Option<Arc<dyn CertVerifier>>,
         alpn: Vec<Vec<u8>>,
     },
     Server(Arc<ServerConfig>),
@@ -33,6 +35,7 @@ impl ConfigInner {
     pub(super) fn new_client() -> Self {
         ConfigInner::Client {
             roots: RootCertStore::empty(),
+            verifier: None,
             alpn: Vec::new(),
         }
     }
@@ -71,6 +74,19 @@ impl ConfigInner {
         }
     }
 
+    pub(super) fn set_cert_verifier(
+        &mut self,
+        verifier: Arc<dyn CertVerifier>,
+    ) -> Result<(), TlsError> {
+        match self {
+            ConfigInner::Client { verifier: v, .. } => {
+                *v = Some(verifier);
+                Ok(())
+            }
+            ConfigInner::Server(_) => Err(TlsError::BadConfig),
+        }
+    }
+
     /// Build a fresh client config from the stored roots + ALPN.
     /// Called once per handshake on the client side.
     pub(crate) fn build_client_arc(&self) -> Result<Arc<ClientConfig>, TlsError> {
@@ -84,10 +100,23 @@ impl ConfigInner {
 
     fn build_client(&self) -> Result<Arc<ClientConfig>, TlsError> {
         match self {
-            ConfigInner::Client { roots, alpn } => {
-                let mut config = ClientConfig::builder()
-                    .with_root_certificates(roots.clone())
-                    .with_no_client_auth();
+            ConfigInner::Client {
+                roots,
+                verifier,
+                alpn,
+            } => {
+                let builder = ClientConfig::builder();
+                let mut config = match verifier {
+                    Some(v) => builder
+                        .dangerous()
+                        .with_custom_certificate_verifier(Arc::new(PlatformVerifier::new(
+                            v.clone(),
+                        )))
+                        .with_no_client_auth(),
+                    None => builder
+                        .with_root_certificates(roots.clone())
+                        .with_no_client_auth(),
+                };
                 if !alpn.is_empty() {
                     config.alpn_protocols = alpn.clone();
                 }
@@ -144,14 +173,27 @@ impl ConnInner {
     /// then run one `process_new_packets`. Bytes are read in one
     /// call (rustls handles partial records internally on the next
     /// feed).
-    pub(super) fn feed_wire_bytes(&mut self, mut bytes: &[u8]) -> Result<(), TlsError> {
+    pub(super) fn feed_wire_bytes(&mut self, bytes: &[u8]) -> Result<(), TlsError> {
+        self.feed_wire_bytes_noting(bytes, &mut None)
+    }
+
+    /// [`Self::feed_wire_bytes`], recording a certificate verifier's
+    /// refusal in `rejection`.
+    pub(super) fn feed_wire_bytes_noting(
+        &mut self,
+        mut bytes: &[u8],
+        rejection: &mut Option<CertRejected>,
+    ) -> Result<(), TlsError> {
         self.with_conn_mut(|conn| {
             while !bytes.is_empty() {
                 let n = conn.read_tls(&mut bytes).map_err(|_| TlsError::BadRecord)?;
                 if n == 0 {
                     break;
                 }
-                conn.process_new_packets().map_err(map_rustls_error)?;
+                conn.process_new_packets().map_err(|e| {
+                    *rejection = rejection_of(&e);
+                    map_rustls_error(e)
+                })?;
             }
             Ok(())
         })
