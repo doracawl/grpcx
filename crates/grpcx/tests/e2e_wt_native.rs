@@ -239,3 +239,40 @@ fn rejected_native_calls_leave_the_connection_usable() {
         .unwrap();
     });
 }
+
+#[test]
+fn native_client_trusts_the_server_through_a_platform_verifier() {
+    let server = Fixture::start();
+    let calls = Arc::new(AtomicUsize::new(0));
+    for accept in [true, false] {
+        let counted = Arc::clone(&calls);
+        let mut tls = TlsConfig::client();
+        tls.set_cert_verifier(Arc::new(move |chain: &[&[u8]], name: &str| {
+            counted.fetch_add(1, Ordering::Relaxed);
+            assert_eq!((chain.len(), name), (1, NAME));
+            if accept {
+                Ok(())
+            } else {
+                Err(grpcx_crypto::CertRejected("untrusted".into()))
+            }
+        }))
+        .unwrap();
+        let channel = StreamChannel::connect_wt(&server.addr, &tls, NAME, None).unwrap();
+        let (tx, rx) = open(&channel, "Echo");
+        grpcx_rt::block_on(async {
+            if accept {
+                grpcx_rt::timeout(WITHIN, round_trip(&tx, &rx, b"verified"))
+                    .await
+                    .unwrap();
+            } else {
+                let failure = grpcx_rt::timeout(WITHIN, rx.recv()).await.unwrap();
+                assert!(
+                    matches!(failure, Err(RpcError::Transport(_))),
+                    "{failure:?}"
+                );
+            }
+        });
+        assert_eq!(channel.is_ready(), accept);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+}
