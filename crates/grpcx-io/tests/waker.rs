@@ -1,11 +1,15 @@
 //! Conformance for the cross-thread [`Waker`] (mio::Waker parity).
 //!
-//! Runs on whichever host executes it: Linux (eventfd), macOS / iOS,
-//! FreeBSD (kqueue EVFILT_USER). Cross-compiled targets are checked but
+//! Runs on whichever host executes it: Linux and Android (eventfd),
+//! macOS, iOS and FreeBSD (kqueue EVFILT_USER). Cross-compiled targets are checked but
 //! these run only where a backend exists.
 
 #![cfg(any(
     target_os = "linux",
+    all(
+        target_os = "android",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
     target_os = "macos",
     target_os = "ios",
     target_os = "freebsd"

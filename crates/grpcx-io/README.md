@@ -22,6 +22,9 @@ validation hardware.
 parity): `eventfd` on Linux, `kqueue` `EVFILT_USER` on the BSDs. Lets a
 runtime unpark a blocked `poll` from another thread.
 
+Android on AArch64 and x86-64 supports epoll, eventfd wakeups, and
+connected UDP batching. The io_uring ring is available on Linux.
+
 [`Waker`]: https://docs.rs/grpcx-io/latest/grpcx_io/struct.Waker.html
 
 ## Quickstart — readiness `Poll`
@@ -33,7 +36,7 @@ fn main() -> IoResult<()> {
     let mut poll = Poll::new()?;
     let mut events = Events::with_capacity(1024);
 
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", target_os = "freebsd", all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64"))))]
     {
         use grpcx_io::SourceFd;
         let mut source = SourceFd::new(0);

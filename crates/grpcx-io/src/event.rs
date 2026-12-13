@@ -4,6 +4,10 @@ use crate::types::{Ready, Token};
 use alloc::vec::Vec;
 #[cfg(any(
     target_os = "linux",
+    all(
+        target_os = "android",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
     target_os = "macos",
     target_os = "ios",
     target_os = "freebsd"
@@ -51,7 +55,13 @@ impl Event {
 /// without re-allocating.
 pub struct Events {
     /// Kernel-shaped event buffer; filled by `epoll_pwait`.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(
+        target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
+    ))]
     raw: Vec<crate::sys::EpollEvent>,
     /// Kernel-shaped event buffer; filled by `kevent`.
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
@@ -62,6 +72,10 @@ pub struct Events {
     /// slots from `raw` per call.
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -76,6 +90,10 @@ impl Events {
         Self {
             #[cfg(any(
                 target_os = "linux",
+                all(
+                    target_os = "android",
+                    any(target_arch = "aarch64", target_arch = "x86_64")
+                ),
                 target_os = "macos",
                 target_os = "ios",
                 target_os = "freebsd"
@@ -84,6 +102,10 @@ impl Events {
             translated: Vec::with_capacity(cap),
             #[cfg(any(
                 target_os = "linux",
+                all(
+                    target_os = "android",
+                    any(target_arch = "aarch64", target_arch = "x86_64")
+                ),
                 target_os = "macos",
                 target_os = "ios",
                 target_os = "freebsd"
@@ -121,7 +143,13 @@ impl Events {
     /// `size_of::<EpollEvent>()` memset on the hot path.
     ///
     /// [`Poll::poll`]: crate::Poll::poll
-    #[cfg(target_os = "linux")]
+    #[cfg(any(
+        target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
+    ))]
     pub(crate) fn poll_with(
         &mut self,
         selector: &crate::sys::Selector,
@@ -178,7 +206,13 @@ impl Events {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(
+        target_os = "android",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )
+))]
 fn duration_to_ms(d: Option<Duration>) -> i32 {
     match d {
         None => -1,

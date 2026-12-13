@@ -8,6 +8,10 @@ use core::time::Duration;
 
 #[cfg(any(
     target_os = "linux",
+    all(
+        target_os = "android",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
     target_os = "macos",
     target_os = "ios",
     target_os = "freebsd"
@@ -16,6 +20,10 @@ use alloc::sync::Arc;
 
 #[cfg(any(
     target_os = "linux",
+    all(
+        target_os = "android",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
     target_os = "macos",
     target_os = "ios",
     target_os = "freebsd"
@@ -30,9 +38,8 @@ type SelectorRef = Arc<crate::sys::Selector>;
 ///
 /// # Backend status
 ///
-/// Linux (epoll, optional io_uring), macOS / iOS (kqueue), and
-/// FreeBSD (kqueue) are wired. Windows / other targets compile but
-/// every reactor call returns [`IoErrorKind::BackendUnavailable`].
+/// Linux and 64-bit Android use epoll. macOS, iOS and FreeBSD use
+/// kqueue. Other targets compile, but every reactor call returns [`IoErrorKind::BackendUnavailable`].
 pub struct Poll {
     registry: Registry,
 }
@@ -48,6 +55,10 @@ pub struct Registry {
     /// targets that have no backend yet (e.g. Windows).
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -55,6 +66,10 @@ pub struct Registry {
     inner: Option<SelectorRef>,
     #[cfg(not(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -66,6 +81,10 @@ impl Poll {
     /// Construct a new reactor driver bound to this OS thread.
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -82,6 +101,10 @@ impl Poll {
     /// Construct a new reactor driver bound to this OS thread.
     #[cfg(not(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -103,6 +126,10 @@ impl Poll {
     /// no readiness.
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -118,6 +145,10 @@ impl Poll {
     /// events into `events`.
     #[cfg(not(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -158,6 +189,10 @@ impl Registry {
 
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -176,6 +211,10 @@ impl Registry {
 
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -194,6 +233,10 @@ impl Registry {
 
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -205,8 +248,7 @@ impl Registry {
         selector.ctl_del(fd)
     }
 
-    // EVFILT_USER backend for the kqueue `Waker` (the Linux `Waker`
-    // uses an eventfd registered through `ctl_add` instead).
+    // epoll wakers are registered through `ctl_add`
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
     pub(crate) fn register_user(&self, ident: usize, token: Token) -> IoResult<()> {
         let Some(selector) = self.inner.as_ref() else {

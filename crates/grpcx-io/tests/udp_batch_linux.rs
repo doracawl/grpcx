@@ -1,12 +1,21 @@
-//! Linux batch-datagram syscalls (`sendmmsg` / `recvmmsg`)
+//! Linux and Android batch-datagram syscalls (`sendmmsg` / `recvmmsg`)
 //! against real connected UDP socket pairs — the loopback
 //! round-trip verifies the syscall numbers and the
 //! `mmsghdr` layout (the Darwin precedent).
 
-#![cfg(target_os = "linux")]
+#![cfg(any(
+    target_os = "linux",
+    all(
+        target_os = "android",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )
+))]
 
 use std::net::UdpSocket;
 use std::os::fd::AsRawFd;
+use std::time::Duration;
+
+use grpcx_io::{Events, Interest, Poll, SourceFd, Token};
 
 fn connected_pair() -> (UdpSocket, UdpSocket) {
     let a = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -21,6 +30,13 @@ fn connected_pair() -> (UdpSocket, UdpSocket) {
 #[test]
 fn batch_send_then_batch_recv_round_trips() {
     let (a, b) = connected_pair();
+    let mut poll = Poll::new().unwrap();
+    let mut events = Events::with_capacity(8);
+    let mut source = SourceFd::new(b.as_raw_fd());
+    let token = Token(0x9876_5432_1234_5678);
+    poll.registry()
+        .register(&mut source, token, Interest::READABLE)
+        .unwrap();
 
     // 48 distinct datagrams in one syscall.
     let payloads: Vec<Vec<u8>> = (0..48u8)
@@ -29,6 +45,13 @@ fn batch_send_then_batch_recv_round_trips() {
     let refs: Vec<&[u8]> = payloads.iter().map(|p| p.as_slice()).collect();
     let sent = grpcx_io::udp_batch::send_batch(a.as_raw_fd(), &refs).unwrap();
     assert_eq!(sent, 48, "all 48 datagrams accepted in one syscall");
+    poll.poll(&mut events, Some(Duration::from_secs(5)))
+        .unwrap();
+    assert!(
+        events.iter().any(
+            |event| event.token() == token && event.ready().contains(grpcx_io::Ready::READABLE)
+        )
+    );
 
     // Drain them in batches on the other side (deadline
     // driven — loopback delivery can lag under parallel
