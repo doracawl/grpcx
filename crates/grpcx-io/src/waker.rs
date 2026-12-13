@@ -5,6 +5,10 @@ use crate::types::{IoResult, Token};
 
 #[cfg(not(any(
     target_os = "linux",
+    all(
+        target_os = "android",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
     target_os = "macos",
     target_os = "ios",
     target_os = "freebsd"
@@ -23,18 +27,22 @@ use crate::types::{IoError, IoErrorKind};
 ///
 /// After the poller observes the waker's token it must call
 /// [`reset`](Self::reset) to re-arm. On `kqueue` this is a no-op (the
-/// `EVFILT_USER` event auto-resets); on Linux it drains the backing
+/// `EVFILT_USER` event auto-resets); with epoll it drains the backing
 /// `eventfd` so the level-triggered epoll does not re-report it.
 ///
 /// # Backends
 ///
-/// - Linux: `eventfd`.
+/// - Linux and 64-bit Android: `eventfd`.
 /// - macOS / iOS / FreeBSD: `kqueue` `EVFILT_USER`.
 /// - Other targets: every method returns
 ///   [`BackendUnavailable`](crate::IoErrorKind::BackendUnavailable).
 pub struct Waker {
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -42,6 +50,10 @@ pub struct Waker {
     inner: crate::sys::Waker,
     #[cfg(not(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -53,6 +65,10 @@ impl Waker {
     /// Create a waker bound to `registry`, delivering on `token`.
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -66,6 +82,10 @@ impl Waker {
     /// Create a waker bound to `registry`, delivering on `token`.
     #[cfg(not(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -77,6 +97,10 @@ impl Waker {
     /// Wake the bound reactor. Safe to call from any thread.
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -88,6 +112,10 @@ impl Waker {
     /// Wake the bound reactor. Safe to call from any thread.
     #[cfg(not(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -97,9 +125,13 @@ impl Waker {
     }
 
     /// Re-arm after the waker's token has been observed in `poll`.
-    /// No-op on `kqueue`; drains the `eventfd` on Linux.
+    /// No-op on `kqueue`; drains the `eventfd` on epoll.
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -111,6 +143,10 @@ impl Waker {
     /// Re-arm after the waker's token has been observed in `poll`.
     #[cfg(not(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"

@@ -21,6 +21,10 @@ pub use reactor::{Poll, Registry};
 pub use source::Source;
 #[cfg(any(
     target_os = "linux",
+    all(
+        target_os = "android",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
     target_os = "macos",
     target_os = "ios",
     target_os = "freebsd"
@@ -30,6 +34,10 @@ pub use sys::__bench_helpers;
 pub use waker::Waker;
 #[cfg(any(
     target_os = "linux",
+    all(
+        target_os = "android",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
     target_os = "macos",
     target_os = "ios",
     target_os = "freebsd"
@@ -45,15 +53,27 @@ pub mod __fuzz_helpers {
     //! `#[doc(hidden)]` and only reachable through this module path.
 
     use crate::Event;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(
+        target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
+    ))]
     use crate::types::Token;
 
     /// Decode a single event from a kernel-shaped byte slice. Returns
     /// `None` if the slice is too short. Backend-specific:
-    /// - Linux: reads one `EpollEvent`.
+    /// - Linux and Android: reads one `EpollEvent`.
     /// - Darwin / iOS: reads one 32-byte `Kevent`.
     /// - FreeBSD: reads one 64-byte `Kevent`.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(
+        target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )
+    ))]
     pub fn decode_one_event(bytes: &[u8]) -> Option<Event> {
         const N: usize = core::mem::size_of::<crate::sys::EpollEvent>();
         if bytes.len() < N {
@@ -103,12 +123,24 @@ pub mod __fuzz_helpers {
         i
     }
 }
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux",
+    all(
+        target_os = "android",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )
+))]
 pub use sys::udp_batch;
 #[cfg(target_os = "linux")]
 pub use sys::{Cqe, Ring, Sqe};
 #[cfg(any(
     target_os = "linux",
+    all(
+        target_os = "android",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
     target_os = "macos",
     target_os = "ios",
     target_os = "freebsd"
@@ -123,6 +155,10 @@ mod fuzz_helpers_tests {
 
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -131,6 +167,10 @@ mod fuzz_helpers_tests {
 
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -143,6 +183,10 @@ mod fuzz_helpers_tests {
 
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -160,6 +204,10 @@ mod fuzz_helpers_tests {
 
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"
@@ -175,6 +223,10 @@ mod fuzz_helpers_tests {
 
     #[cfg(any(
         target_os = "linux",
+        all(
+            target_os = "android",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd"

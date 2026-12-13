@@ -6,6 +6,7 @@
 //!
 //! - `x86_64-unknown-linux-*`
 //! - `aarch64-unknown-linux-*`
+//! - `aarch64-linux-android` and `x86_64-linux-android`
 //!
 //! Other architectures fail to compile on Linux (intentional in
 //! v0.2). FreeBSD / macOS use kqueue and live in separate `sys`
@@ -25,8 +26,6 @@ pub(crate) mod nr {
     pub(crate) const READ: usize = 0;
     pub(crate) const WRITE: usize = 1;
     pub(crate) const CLOSE: usize = 3;
-    pub(crate) const MMAP: usize = 9;
-    pub(crate) const MUNMAP: usize = 11;
     pub(crate) const EPOLL_CREATE1: usize = 291;
     pub(crate) const EPOLL_CTL: usize = 233;
     pub(crate) const EPOLL_PWAIT: usize = 281;
@@ -34,9 +33,6 @@ pub(crate) mod nr {
     pub(crate) const EVENTFD2: usize = 290;
     pub(crate) const RECVMMSG: usize = 299;
     pub(crate) const SENDMMSG: usize = 307;
-    pub(crate) const IO_URING_SETUP: usize = 425;
-    pub(crate) const IO_URING_ENTER: usize = 426;
-    pub(crate) const IO_URING_REGISTER: usize = 427;
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -46,20 +42,11 @@ pub(crate) mod nr {
     pub(crate) const CLOSE: usize = 57;
     pub(crate) const PIPE2: usize = 59;
     pub(crate) const EVENTFD2: usize = 19;
-    // asm-generic batch-datagram numbers — runtime-unverified
-    // (no arm64 Linux box); see the batch section below.
     pub(crate) const RECVMMSG: usize = 243;
     pub(crate) const SENDMMSG: usize = 269;
     pub(crate) const EPOLL_CREATE1: usize = 20;
     pub(crate) const EPOLL_CTL: usize = 21;
     pub(crate) const EPOLL_PWAIT: usize = 22;
-    // aarch64 inherits the asm-generic table for mmap/munmap.
-    pub(crate) const MUNMAP: usize = 215;
-    pub(crate) const MMAP: usize = 222;
-    // io_uring numbers are identical on x86_64 and aarch64.
-    pub(crate) const IO_URING_SETUP: usize = 425;
-    pub(crate) const IO_URING_ENTER: usize = 426;
-    pub(crate) const IO_URING_REGISTER: usize = 427;
 }
 
 // ============================================================
@@ -88,87 +75,6 @@ pub(crate) const O_NONBLOCK: i32 = 0o4000;
 pub(crate) const EFD_CLOEXEC: i32 = O_CLOEXEC;
 /// Non-blocking reads/writes on the eventfd (so draining never blocks).
 pub(crate) const EFD_NONBLOCK: i32 = O_NONBLOCK;
-
-// ============================================================
-// mmap / munmap constants — `asm-generic/mman-common.h` +
-// `asm-generic/mman.h`. Same values on x86_64 and aarch64.
-// ============================================================
-
-pub(crate) const PROT_READ: i32 = 0x1;
-pub(crate) const PROT_WRITE: i32 = 0x2;
-pub(crate) const MAP_SHARED: i32 = 0x01;
-pub(crate) const MAP_POPULATE: i32 = 0x8000;
-
-// ============================================================
-// io_uring constants — `linux/io_uring.h`.
-// ============================================================
-
-/// mmap offset selecting the submission-queue ring.
-pub(crate) const IORING_OFF_SQ_RING: i64 = 0;
-/// mmap offset selecting the completion-queue ring.
-pub(crate) const IORING_OFF_CQ_RING: i64 = 0x8000000;
-/// mmap offset selecting the SQE array.
-pub(crate) const IORING_OFF_SQES: i64 = 0x10000000;
-
-/// Kernel maps SQ and CQ rings in a single mmap when this feature bit
-/// is set in `IoUringParams::features` (kernels >= 5.4).
-pub(crate) const IORING_FEAT_SINGLE_MMAP: u32 = 1 << 0;
-
-/// `IoUringParams::flags` — kernel runs a polling thread that drains
-/// the SQ ring without userspace having to `io_uring_enter` for every
-/// submit. Requires CAP_SYS_NICE (< 5.11) / CAP_SYS_RESOURCE (>= 5.13)
-/// or an unprivileged caller on kernels with the May-2021 relaxation.
-pub(crate) const IORING_SETUP_SQPOLL: u32 = 1 << 1;
-/// `IoUringParams::flags` — pin the SQPOLL thread to
-/// `IoUringParams::sq_thread_cpu` (only meaningful with
-/// `IORING_SETUP_SQPOLL`).
-pub(crate) const IORING_SETUP_SQ_AFF: u32 = 1 << 2;
-
-/// `io_uring_enter` flag: also reap completions, not just submit.
-pub(crate) const IORING_ENTER_GETEVENTS: u32 = 1 << 0;
-/// `io_uring_enter` flag: wake the SQPOLL kernel thread if it has
-/// gone to sleep waiting for new SQEs (only meaningful with
-/// `IORING_SETUP_SQPOLL`).
-pub(crate) const IORING_ENTER_SQ_WAKEUP: u32 = 1 << 1;
-
-/// SQ ring `flags` field bit: the kernel SQPOLL thread is sleeping
-/// and userspace must call `io_uring_enter(..., IORING_ENTER_SQ_WAKEUP)`
-/// to nudge it. Polled with `Acquire` on every submit batch.
-pub(crate) const IORING_SQ_NEED_WAKEUP: u32 = 1 << 0;
-
-/// `io_uring_register` opcode: register an iovec buffer table.
-pub(crate) const IORING_REGISTER_BUFFERS: u32 = 0;
-/// `io_uring_register` opcode: unregister the iovec buffer table.
-pub(crate) const IORING_UNREGISTER_BUFFERS: u32 = 1;
-/// `io_uring_register` opcode: register a file descriptor table.
-pub(crate) const IORING_REGISTER_FILES: u32 = 2;
-/// `io_uring_register` opcode: unregister the file descriptor table.
-pub(crate) const IORING_UNREGISTER_FILES: u32 = 3;
-
-/// SQE `flags` bit: the fd field is an index into the registered file
-/// table rather than a raw kernel file descriptor (`IOSQE_FIXED_FILE`).
-pub(crate) const IOSQE_FIXED_FILE: u8 = 1 << 0;
-/// SQE `flags` bit: link this SQE to the next one — the next does not
-/// start until this completes successfully (`IOSQE_IO_LINK`).
-pub(crate) const IOSQE_IO_LINK: u8 = 1 << 2;
-
-/// `IoUringSqe::ioprio` bit for recv/recvmsg ops: enable multishot —
-/// the kernel reposts completions for the same SQE until cancelled or
-/// the socket errors. Kernels >= 5.19 for `RECVMSG_MULTISHOT`, >= 6.0
-/// for plain `RECV_MULTISHOT`.
-pub(crate) const IORING_RECV_MULTISHOT: u16 = 1 << 1;
-
-/// io_uring opcode: no-op, used by smoke tests.
-pub(crate) const IORING_OP_NOP: u8 = 0;
-/// io_uring opcode: `read(fd, buf, len)` equivalent.
-pub(crate) const IORING_OP_READ: u8 = 22;
-/// io_uring opcode: `write(fd, buf, len)` equivalent.
-pub(crate) const IORING_OP_WRITE: u8 = 23;
-/// io_uring opcode: `send(fd, buf, len, flags)` equivalent.
-pub(crate) const IORING_OP_SEND: u8 = 26;
-/// io_uring opcode: `recv(fd, buf, len, flags)` equivalent. Pair with
-/// `IORING_RECV_MULTISHOT` in `ioprio` for multishot mode.
-pub(crate) const IORING_OP_RECV: u8 = 27;
 
 // ============================================================
 // epoll_event layout.
@@ -379,7 +285,7 @@ fn errno_to_kind(errno: i32) -> IoErrorKind {
 }
 
 #[inline]
-fn from_syscall_ret(ret: isize) -> IoResult<isize> {
+pub(super) fn from_syscall_ret(ret: isize) -> IoResult<isize> {
     if ret < 0 {
         let errno = (-ret) as i32;
         Err(IoError::new(errno_to_kind(errno), errno))
@@ -498,367 +404,8 @@ pub(crate) fn eventfd(initval: u32, flags: i32) -> IoResult<RawFd> {
     from_syscall_ret(ret).map(|r| r as RawFd)
 }
 
-// ============================================================
-// io_uring kernel ABI structs — `linux/io_uring.h`.
-//
-// The handoff layer wraps the bare structs only — encoding SQEs and
-// reaping CQEs lives in `sys::linux::io_uring`.
-// ============================================================
-
-/// Byte offsets into the SQ-ring mmap region for each control field.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct IoSqringOffsets {
-    pub(crate) head: u32,
-    pub(crate) tail: u32,
-    pub(crate) ring_mask: u32,
-    pub(crate) ring_entries: u32,
-    pub(crate) flags: u32,
-    pub(crate) dropped: u32,
-    pub(crate) array: u32,
-    pub(crate) resv1: u32,
-    pub(crate) resv2: u64,
-}
-
-/// Byte offsets into the CQ-ring mmap region for each control field.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct IoCqringOffsets {
-    pub(crate) head: u32,
-    pub(crate) tail: u32,
-    pub(crate) ring_mask: u32,
-    pub(crate) ring_entries: u32,
-    pub(crate) overflow: u32,
-    pub(crate) cqes: u32,
-    pub(crate) flags: u32,
-    pub(crate) resv1: u32,
-    pub(crate) resv2: u64,
-}
-
-/// Setup parameters passed in and out of `io_uring_setup`.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct IoUringParams {
-    pub(crate) sq_entries: u32,
-    pub(crate) cq_entries: u32,
-    pub(crate) flags: u32,
-    pub(crate) sq_thread_cpu: u32,
-    pub(crate) sq_thread_idle: u32,
-    pub(crate) features: u32,
-    pub(crate) wq_fd: u32,
-    pub(crate) resv: [u32; 3],
-    pub(crate) sq_off: IoSqringOffsets,
-    pub(crate) cq_off: IoCqringOffsets,
-}
-
-/// Completion-queue entry — 16 bytes, the default ring CQE layout.
-///
-/// The kernel writes a CQE for each completed SQE; `user_data`
-/// echoes the SQE's `user_data` so the caller can route the result.
-/// `res` is the syscall-style return: non-negative on success
-/// (bytes / handle / etc.), negative `-errno` on failure.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct IoUringCqe {
-    pub(crate) user_data: u64,
-    pub(crate) res: i32,
-    pub(crate) flags: u32,
-}
-
-/// Submission-queue entry — 64 bytes, the default ring SQE layout.
-///
-/// Fields cover the union'd view in `linux/io_uring.h`: the kernel
-/// reinterprets some slots based on `opcode`, but the bytes are
-/// always at the same offsets. Builders in `io_uring::sqe` fill the
-/// relevant fields per opcode; uninvolved fields stay zero.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct IoUringSqe {
-    pub(crate) opcode: u8,
-    pub(crate) flags: u8,
-    pub(crate) ioprio: u16,
-    pub(crate) fd: i32,
-    /// Union: `off` / `addr2` / `cmd_op+pad1` per opcode.
-    pub(crate) off: u64,
-    /// Union: `addr` / `splice_off_in` / `level+optname` per opcode.
-    pub(crate) addr: u64,
-    pub(crate) len: u32,
-    /// Union: `rw_flags` / `poll_events` / `*_flags` per opcode.
-    pub(crate) op_flags: u32,
-    pub(crate) user_data: u64,
-    /// Union: `buf_index` / `buf_group` per opcode.
-    pub(crate) buf_index: u16,
-    pub(crate) personality: u16,
-    /// Union: `splice_fd_in` / `file_index` / `optlen` per opcode.
-    pub(crate) splice_fd_in: i32,
-    /// Union: `addr3` / `optval` / `cmd[0]` per opcode.
-    pub(crate) addr3: u64,
-    pub(crate) _pad2: u64,
-}
-
-// Compile-time guards against kernel-ABI drift. Sizes are fixed by
-// `linux/io_uring.h`; if the Rust layout ever deviates the build
-// fails immediately rather than corrupting kernel state at runtime.
-const _: () = assert!(core::mem::size_of::<IoSqringOffsets>() == 40);
-const _: () = assert!(core::mem::size_of::<IoCqringOffsets>() == 40);
-const _: () = assert!(core::mem::size_of::<IoUringParams>() == 120);
-const _: () = assert!(core::mem::size_of::<IoUringSqe>() == 64);
-const _: () = assert!(core::mem::size_of::<IoUringCqe>() == 16);
-
-// ============================================================
-// io_uring + mmap raw wrappers.
-// ============================================================
-
-/// `io_uring_setup(entries, params)` — create a ring, fill `params`.
-///
-/// `entries` is rounded up to a power of two by the kernel. On
-/// success returns the ring fd; on `ENOSYS` / `EINVAL` (kernels
-/// < 5.1, or unsupported flags) the error surfaces with the raw
-/// errno preserved.
-pub(crate) fn io_uring_setup(entries: u32, params: &mut IoUringParams) -> IoResult<RawFd> {
-    // SAFETY: `params` is a valid mutable reference for the syscall
-    // duration. The kernel reads + writes the struct; no pointer is
-    // retained beyond the call.
-    let ret = unsafe {
-        syscall3(
-            nr::IO_URING_SETUP,
-            entries as usize,
-            core::ptr::from_mut::<IoUringParams>(params) as usize,
-            0,
-        )
-    };
-    from_syscall_ret(ret).map(|r| r as RawFd)
-}
-
-/// `io_uring_enter(fd, to_submit, min_complete, flags, NULL, 0)`.
-///
-/// Submits up to `to_submit` SQEs and (when `IORING_ENTER_GETEVENTS`
-/// is set) blocks until at least `min_complete` CQEs are available.
-/// Returns the number of SQEs actually consumed by the kernel.
-pub(crate) fn io_uring_enter(
-    fd: RawFd,
-    to_submit: u32,
-    min_complete: u32,
-    flags: u32,
-) -> IoResult<i32> {
-    // SAFETY: sigset pointer is NULL, sigsetsize is 0.
-    let ret = unsafe {
-        syscall6(
-            nr::IO_URING_ENTER,
-            fd as usize,
-            to_submit as usize,
-            min_complete as usize,
-            flags as usize,
-            0,
-            0,
-        )
-    };
-    from_syscall_ret(ret).map(|n| n as i32)
-}
-
-/// `io_uring_register(fd, opcode, arg, nr_args)`.
-///
-/// Generic kernel hook for ring-scoped table registration: buffer
-/// vectors (`IORING_REGISTER_BUFFERS`), file tables
-/// (`IORING_REGISTER_FILES`), and their unregister counterparts.
-///
-/// `arg` is a kernel-typed pointer (`*const iovec` for `BUFFERS`,
-/// `*const RawFd` for `FILES`); `nr_args` is the entry count. Callers
-/// must keep the pointed-to memory live for the syscall duration.
-///
-/// # Safety
-///
-/// `arg` must satisfy the opcode-specific kernel ABI: either a valid
-/// pointer to `nr_args` entries of the right type, or NULL (with
-/// `nr_args = 0`) for the unregister opcodes. The kernel does not
-/// retain the pointer after the call returns.
-pub(crate) unsafe fn io_uring_register(
-    fd: RawFd,
-    opcode: u32,
-    arg: usize,
-    nr_args: u32,
-) -> IoResult<i32> {
-    // SAFETY: contract delegated to the caller (per the opcode's kernel
-    // ABI). The kernel reads `arg` only during the syscall.
-    let ret = unsafe {
-        syscall4(
-            nr::IO_URING_REGISTER,
-            fd as usize,
-            opcode as usize,
-            arg,
-            nr_args as usize,
-        )
-    };
-    from_syscall_ret(ret).map(|n| n as i32)
-}
-
-/// Kernel `iovec` struct — `(base, len)` pair used by
-/// `IORING_REGISTER_BUFFERS` and the scatter-gather syscalls.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct IoVec {
-    pub(crate) iov_base: *mut u8,
-    pub(crate) iov_len: usize,
-}
-
-// SAFETY: `IoVec` is a plain `repr(C)` POD with no Drop; the raw
-// pointer is opaque kernel input, no thread-shared mutability.
-unsafe impl Send for IoVec {}
-
-/// `mmap(addr, len, prot, flags, fd, offset)`.
-///
-/// Returns the mapped base address on success; a Linux user-space
-/// address always fits in positive `isize`, so the errno-range check
-/// in [`from_syscall_ret`] is sound here.
-pub(crate) fn mmap(
-    addr: usize,
-    len: usize,
-    prot: i32,
-    flags: i32,
-    fd: RawFd,
-    offset: i64,
-) -> IoResult<*mut u8> {
-    // SAFETY: all arguments are scalars; no userspace pointer is
-    // dereferenced by mmap itself. Caller owns the resulting region.
-    let ret = unsafe {
-        syscall6(
-            nr::MMAP,
-            addr,
-            len,
-            prot as usize,
-            flags as usize,
-            fd as usize,
-            offset as usize,
-        )
-    };
-    from_syscall_ret(ret).map(|p| p as *mut u8)
-}
-
-/// `munmap(addr, len)`.
-pub(crate) fn munmap(addr: *mut u8, len: usize) -> IoResult<()> {
-    // SAFETY: scalar arguments; the kernel verifies the range. Caller
-    // promises `addr`/`len` cover a region they previously mapped.
-    let ret = unsafe { syscall3(nr::MUNMAP, addr as usize, len, 0) };
-    from_syscall_ret(ret).map(|_| ())
-}
-
-// ============================================================
-// Batch datagram syscalls (`sendmmsg` / `recvmmsg`).
-//
-// Same contract as the Darwin `sendmsg_x` / `recvmsg_x` pair:
-// CONNECTED non-blocking UDP sockets only (callers never
-// populate `msg_name`), ≤64 datagrams per syscall, short
-// count on send-buffer pressure, `WouldBlock` when zero
-// move. flags = 0 — non-blocking behaviour comes from the
-// socket's O_NONBLOCK, `recvmmsg` timeout = NULL.
-//
-// x86_64 numbers hw-verified on a Debian 13 / 6.12 box by
-// loopback round-trip KATs (tests/udp_batch_linux.rs);
-// aarch64 numbers come from the asm-generic table (same
-// source as the epoll/eventfd numbers above) — runtime-
-// unverified.
-// ============================================================
-
-/// `struct iovec` — LP64.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Iovec {
-    iov_base: *mut u8,
-    iov_len: usize,
-}
-
-/// `struct msghdr` — LP64 (x86_64 and aarch64 share the
-/// layout: 4 bytes implicit padding after `msg_namelen`,
-/// 4 after `msg_flags`).
-#[repr(C)]
-struct Msghdr {
-    msg_name: *mut u8,
-    msg_namelen: u32,
-    msg_iov: *mut Iovec,
-    msg_iovlen: usize,
-    msg_control: *mut u8,
-    msg_controllen: usize,
-    msg_flags: i32,
-}
-
-/// `struct mmsghdr` — one batch entry; the kernel writes the
-/// per-message byte count into `msg_len`.
-#[repr(C)]
-struct Mmsghdr {
-    msg_hdr: Msghdr,
-    msg_len: u32,
-}
-
-impl Mmsghdr {
-    fn zeroed() -> Self {
-        // SAFETY: all-zero is a valid bit pattern for every
-        // field (null pointers + zero lengths).
-        unsafe { core::mem::zeroed() }
-    }
-}
-
-/// Send up to `datagrams.len()` datagrams on a CONNECTED
-/// non-blocking UDP socket in one syscall. Returns how many
-/// were accepted (can be short on send-buffer pressure;
-/// `WouldBlock` when zero fit).
-pub(crate) fn sendmmsg(fd: RawFd, datagrams: &[&[u8]]) -> IoResult<usize> {
-    const CAP: usize = 64;
-    let n = datagrams.len().min(CAP);
-    let mut iovs = [Iovec {
-        iov_base: core::ptr::null_mut(),
-        iov_len: 0,
-    }; CAP];
-    let mut hdrs: [Mmsghdr; CAP] = core::array::from_fn(|_| Mmsghdr::zeroed());
-    for (i, d) in datagrams[..n].iter().enumerate() {
-        iovs[i] = Iovec {
-            iov_base: d.as_ptr() as *mut u8,
-            iov_len: d.len(),
-        };
-        hdrs[i].msg_hdr.msg_iov = &mut iovs[i];
-        hdrs[i].msg_hdr.msg_iovlen = 1;
-    }
-    // SAFETY: `hdrs[..n]` points at live iovecs over live
-    // borrows for the duration of the call; vlen = n.
-    let ret = unsafe { syscall4(nr::SENDMMSG, fd as usize, hdrs.as_mut_ptr() as usize, n, 0) };
-    from_syscall_ret(ret).map(|v| v as usize)
-}
-
-/// Receive up to `bufs.len()` datagrams on a CONNECTED
-/// non-blocking UDP socket in one syscall. Per-datagram
-/// lengths land in `lens`; returns how many arrived
-/// (`WouldBlock` when none queued).
-pub(crate) fn recvmmsg(fd: RawFd, bufs: &mut [&mut [u8]], lens: &mut [usize]) -> IoResult<usize> {
-    const CAP: usize = 64;
-    let n = bufs.len().min(lens.len()).min(CAP);
-    let mut iovs = [Iovec {
-        iov_base: core::ptr::null_mut(),
-        iov_len: 0,
-    }; CAP];
-    let mut hdrs: [Mmsghdr; CAP] = core::array::from_fn(|_| Mmsghdr::zeroed());
-    for (i, b) in bufs[..n].iter_mut().enumerate() {
-        iovs[i] = Iovec {
-            iov_base: b.as_mut_ptr(),
-            iov_len: b.len(),
-        };
-        hdrs[i].msg_hdr.msg_iov = &mut iovs[i];
-        hdrs[i].msg_hdr.msg_iovlen = 1;
-    }
-    // SAFETY: as above; timeout = NULL (arg 5), the kernel
-    // writes each datagram's byte count into `msg_len`.
-    let ret = unsafe {
-        syscall6(
-            nr::RECVMMSG,
-            fd as usize,
-            hdrs.as_mut_ptr() as usize,
-            n,
-            0,
-            0,
-            0,
-        )
-    };
-    let got = from_syscall_ret(ret)? as usize;
-    for (i, l) in lens[..got.min(n)].iter_mut().enumerate() {
-        *l = hdrs[i].msg_len as usize;
-    }
-    Ok(got)
-}
+#[cfg(target_os = "linux")]
+#[path = "raw_io_uring.rs"]
+mod io_uring;
+#[cfg(target_os = "linux")]
+pub(crate) use io_uring::*;
