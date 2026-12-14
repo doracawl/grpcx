@@ -232,6 +232,14 @@ impl StreamRx {
         grpcx_rt::block_on(self.recv())
     }
 
+    /// Bytes received on this stream so far, message framing
+    /// included, whether or not they were read yet. It grows while
+    /// a large message is still arriving, so a caller can tell a
+    /// slow peer from a silent one.
+    pub fn received(&self) -> u64 {
+        self.shared.in_total()
+    }
+
     /// The peer's leading metadata, once it arrived (a client's
     /// view of the response headers).
     pub fn headers(&self) -> Option<Metadata> {
@@ -264,4 +272,35 @@ pub(crate) fn handles(shared: &Arc<Shared>) -> (StreamTx, StreamRx) {
             shared: Arc::clone(shared),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grpcx_rt::Notify;
+
+    #[test]
+    fn received_counts_bytes_before_a_message_is_whole() {
+        let shared = Shared::new(Arc::new(Notify::new()), true);
+        let (_tx, rx) = handles(&shared);
+        assert_eq!(rx.received(), 0);
+        let mut head = vec![0u8];
+        head.extend_from_slice(&10u32.to_be_bytes());
+        let fill = |part: &[u8]| {
+            shared
+                .fill_in(|buf| {
+                    buf.extend_from_slice(part);
+                    part.len()
+                })
+                .unwrap()
+        };
+        fill(&head);
+        fill(&[1, 2, 3]);
+        assert_eq!(rx.received(), 8);
+        assert!(shared.lock().pop_message().is_none());
+        fill(&[4; 7]);
+        assert_eq!(rx.received(), 15);
+        assert_eq!(shared.lock().pop_message().unwrap().unwrap().len(), 10);
+        assert_eq!(rx.received(), 15);
+    }
 }
