@@ -20,7 +20,9 @@ fn options(algs: &str) -> String {
 }
 
 fn fresh(auth: &mut SoftAuthenticator) -> RegistrationResponse {
-    let json = auth.register(&options(r#"{"type":"public-key","alg":-7}"#)).unwrap();
+    let json = auth
+        .register(&options(r#"{"type":"public-key","alg":-7}"#))
+        .unwrap();
     RegistrationResponse::from_json(json.as_bytes()).unwrap()
 }
 
@@ -101,7 +103,10 @@ fn cose_at(auth_data: &[u8]) -> usize {
     55 + id_len
 }
 
-fn replace_cose(auth_data: &mut Vec<u8>, f: impl FnOnce(&mut Vec<(Value<'static>, Value<'static>)>)) {
+fn replace_cose(
+    auth_data: &mut Vec<u8>,
+    f: impl FnOnce(&mut Vec<(Value<'static>, Value<'static>)>),
+) {
     let at = cose_at(auth_data);
     let key = leak(&cbor::decode(&auth_data[at..]).unwrap());
     let Value::Map(mut m) = key else { panic!() };
@@ -148,7 +153,10 @@ fn client_data_rules() {
     };
     let ch = webauthn_l3::b64url::encode(&CHALLENGE);
     let typed = format!(r#"{{"type":"webauthn.get","challenge":"{ch}","origin":"{ORIGIN}"}}"#);
-    assert_eq!(Exp::new().run(&cd(&typed)).unwrap_err(), Error::ClientDataType);
+    assert_eq!(
+        Exp::new().run(&cd(&typed)).unwrap_err(),
+        Error::ClientDataType
+    );
     let cross = format!(
         r#"{{"type":"webauthn.create","challenge":"{ch}","origin":"{ORIGIN}","crossOrigin":true,"topOrigin":"https://top.example"}}"#
     );
@@ -165,10 +173,18 @@ fn client_data_rules() {
     for bad in [
         String::from("{"),
         format!(r#"{{"type":"webauthn.create","origin":"{ORIGIN}"}}"#),
-        format!(r#"{{"type":"webauthn.create","challenge":"{ch}","origin":"{ORIGIN}","crossOrigin":"no"}}"#),
-        format!(r#"{{"type":"webauthn.create","challenge":"{ch}","origin":"{ORIGIN}","type":"x"}}"#),
+        format!(
+            r#"{{"type":"webauthn.create","challenge":"{ch}","origin":"{ORIGIN}","crossOrigin":"no"}}"#
+        ),
+        format!(
+            r#"{{"type":"webauthn.create","challenge":"{ch}","origin":"{ORIGIN}","type":"x"}}"#
+        ),
     ] {
-        assert_eq!(Exp::new().run(&cd(&bad)).unwrap_err(), Error::ClientDataJson, "{bad}");
+        assert_eq!(
+            Exp::new().run(&cd(&bad)).unwrap_err(),
+            Error::ClientDataJson,
+            "{bad}"
+        );
     }
 }
 
@@ -183,12 +199,21 @@ fn authenticator_data_rules() {
     let flip = |mask_off: u8, mask_on: u8| {
         with_parts(&r, |_, _, ad| ad[32] = (ad[32] & !mask_off) | mask_on)
     };
-    assert_eq!(Exp::new().run(&flip(0x01, 0)).unwrap_err(), Error::UserPresent);
-    assert_eq!(Exp::new().run(&flip(0x04, 0)).unwrap_err(), Error::UserVerified);
+    assert_eq!(
+        Exp::new().run(&flip(0x01, 0)).unwrap_err(),
+        Error::UserPresent
+    );
+    assert_eq!(
+        Exp::new().run(&flip(0x04, 0)).unwrap_err(),
+        Error::UserVerified
+    );
     let mut e = Exp::new();
     e.uv = false;
     assert!(e.run(&flip(0x04, 0)).is_ok());
-    assert_eq!(Exp::new().run(&flip(0, 0x10)).unwrap_err(), Error::BackupState);
+    assert_eq!(
+        Exp::new().run(&flip(0, 0x10)).unwrap_err(),
+        Error::BackupState
+    );
     assert!(Exp::new().run(&flip(0, 0x18)).is_ok());
     assert_eq!(
         Exp::new().run(&flip(0x40, 0)).unwrap_err(),
@@ -222,10 +247,17 @@ fn authenticator_data_rules() {
             ad[32] |= 0x80;
             ad.extend_from_slice(tail);
         });
-        assert_eq!(Exp::new().run(&bad).unwrap_err(), Error::AuthenticatorData, "{tail:?}");
+        assert_eq!(
+            Exp::new().run(&bad).unwrap_err(),
+            Error::AuthenticatorData,
+            "{tail:?}"
+        );
     }
     let trailing = with_parts(&r, |_, _, ad| ad.push(0));
-    assert_eq!(Exp::new().run(&trailing).unwrap_err(), Error::AuthenticatorData);
+    assert_eq!(
+        Exp::new().run(&trailing).unwrap_err(),
+        Error::AuthenticatorData
+    );
     for n in [36, 40, 54, 60] {
         let short = with_parts(&r, |_, _, ad| ad.truncate(n));
         assert!(
@@ -255,7 +287,10 @@ fn credential_id_rules() {
         raw_id: vec![0x5a; 1024],
         ..resize(1024)
     };
-    assert_eq!(Exp::new().run(&long).unwrap_err(), Error::CredentialIdTooLong);
+    assert_eq!(
+        Exp::new().run(&long).unwrap_err(),
+        Error::CredentialIdTooLong
+    );
     let max = RegistrationResponse {
         raw_id: vec![0x5a; 1023],
         ..resize(1023)
@@ -270,7 +305,10 @@ fn credential_id_rules() {
         raw_id: vec![1; 32],
         ..r.clone()
     };
-    assert_eq!(Exp::new().run(&other).unwrap_err(), Error::CredentialIdMismatch);
+    assert_eq!(
+        Exp::new().run(&other).unwrap_err(),
+        Error::CredentialIdMismatch
+    );
 }
 
 #[test]
@@ -310,7 +348,10 @@ fn cose_key_rules() {
         Exp::new().run(&with_parts(&r, |_, _, ad| replace_cose(ad, f)))
     };
     fn set(m: &mut [(Value<'static>, Value<'static>)], label: i64, v: Value<'static>) {
-        let k = m.iter_mut().find(|(k, _)| k.as_i64() == Some(label)).unwrap();
+        let k = m
+            .iter_mut()
+            .find(|(k, _)| k.as_i64() == Some(label))
+            .unwrap();
         k.1 = v;
     }
     // P-256 key labelled ES384, and ES256 on curve P-384
@@ -323,18 +364,39 @@ fn cose_key_rules() {
         Error::CoseKeyMismatch
     );
     // EdDSA on an EC2 key, RS256 on an EC2 key
-    assert_eq!(key(|m| set(m, 3, Value::Negative(7))).unwrap_err(), Error::CoseKeyMismatch);
-    assert_eq!(key(|m| set(m, 3, Value::Negative(256))).unwrap_err(), Error::CoseKeyMismatch);
+    assert_eq!(
+        key(|m| set(m, 3, Value::Negative(7))).unwrap_err(),
+        Error::CoseKeyMismatch
+    );
+    assert_eq!(
+        key(|m| set(m, 3, Value::Negative(256))).unwrap_err(),
+        Error::CoseKeyMismatch
+    );
     // OKP key type with EC2 parameters
-    assert_eq!(key(|m| set(m, 1, Value::Unsigned(1))).unwrap_err(), Error::CoseKeyMismatch);
+    assert_eq!(
+        key(|m| set(m, 1, Value::Unsigned(1))).unwrap_err(),
+        Error::CoseKeyMismatch
+    );
     assert_eq!(
         key(|m| set(m, 3, Value::Negative(999))).unwrap_err(),
         Error::UnsupportedAlgorithm(-1000)
     );
-    assert_eq!(key(|m| set(m, -2, Value::Bytes(&[1; 31]))).unwrap_err(), Error::CoseKey);
-    assert_eq!(key(|m| set(m, -3, Value::Bool(true))).unwrap_err(), Error::CoseKey);
-    assert_eq!(key(|m| set(m, 1, Value::Unsigned(9))).unwrap_err(), Error::CoseKey);
-    assert_eq!(key(|m| m.retain(|(k, _)| k.as_i64() != Some(3))).unwrap_err(), Error::CoseKey);
+    assert_eq!(
+        key(|m| set(m, -2, Value::Bytes(&[1; 31]))).unwrap_err(),
+        Error::CoseKey
+    );
+    assert_eq!(
+        key(|m| set(m, -3, Value::Bool(true))).unwrap_err(),
+        Error::CoseKey
+    );
+    assert_eq!(
+        key(|m| set(m, 1, Value::Unsigned(9))).unwrap_err(),
+        Error::CoseKey
+    );
+    assert_eq!(
+        key(|m| m.retain(|(k, _)| k.as_i64() != Some(3))).unwrap_err(),
+        Error::CoseKey
+    );
     assert_eq!(
         key(|m| m.push((Value::Negative(3), Value::Bytes(&[1; 32])))).unwrap_err(),
         Error::CoseKey,
@@ -363,7 +425,8 @@ fn attestation_statement_rules() {
     let run = |r: &RegistrationResponse| Exp::new().run(r).unwrap_err();
 
     assert_eq!(
-        run(&with_parts(&none, |_, s, _| s.push((Value::Text("alg"), Value::Negative(6))))),
+        run(&with_parts(&none, |_, s, _| s
+            .push((Value::Text("alg"), Value::Negative(6))))),
         Error::AttestationStatement,
         "none with a statement"
     );
@@ -372,18 +435,29 @@ fn attestation_statement_rules() {
         Error::AttestationStatement,
         "packed without alg and sig"
     );
-    for fmt in ["tpm", "android-key", "android-safetynet", "apple", "fido-u2f", "compound", "None", "x"] {
+    for fmt in [
+        "tpm",
+        "android-key",
+        "android-safetynet",
+        "apple",
+        "fido-u2f",
+        "compound",
+        "None",
+        "x",
+    ] {
         assert_eq!(
             run(&with_parts(&none, |f, _, _| *f = fmt.into())),
             Error::UnsupportedAttestation(fmt.into())
         );
     }
     assert_eq!(
-        run(&with_parts(&packed, |_, s, _| s.push((Value::Text("x5c"), Value::Array(vec![]))))),
+        run(&with_parts(&packed, |_, s, _| s
+            .push((Value::Text("x5c"), Value::Array(vec![]))))),
         Error::UnsupportedAttestation("packed with x5c".into())
     );
     assert_eq!(
-        run(&with_parts(&packed, |_, s, _| s.push((Value::Text("extra"), Value::Null)))),
+        run(&with_parts(&packed, |_, s, _| s
+            .push((Value::Text("extra"), Value::Null)))),
         Error::AttestationStatement
     );
     assert_eq!(
@@ -402,5 +476,8 @@ fn attestation_statement_rules() {
     );
     // self attestation covers the authenticator data: changing the
     // counter breaks it
-    assert_eq!(run(&with_parts(&packed, |_, _, ad| ad[36] ^= 1)), Error::Signature);
+    assert_eq!(
+        run(&with_parts(&packed, |_, _, ad| ad[36] ^= 1)),
+        Error::Signature
+    );
 }

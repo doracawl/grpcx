@@ -276,7 +276,11 @@ mod tests {
         assert_eq!(v.get("n").and_then(Value::as_i64), None);
         assert_eq!(
             v.get("o").and_then(|o| o.get("a")),
-            Some(&Value::Array(alloc::vec![Value::Number("1".into()), Value::Null, Value::Bool(true)]))
+            Some(&Value::Array(alloc::vec![
+                Value::Number("1".into()),
+                Value::Null,
+                Value::Bool(true)
+            ]))
         );
         assert_eq!(v.get("c"), Some(&Value::Bool(false)));
         assert_eq!(v.get("e"), Some(&Value::Str("\u{e9}\u{1F600}\n".into())));

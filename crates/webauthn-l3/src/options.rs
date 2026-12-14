@@ -199,7 +199,10 @@ impl CreationOptions {
             if i > 0 {
                 o.push(',');
             }
-            o.push_str(&alloc::format!("{{\"type\":\"public-key\",\"alg\":{}}}", a.id()));
+            o.push_str(&alloc::format!(
+                "{{\"type\":\"public-key\",\"alg\":{}}}",
+                a.id()
+            ));
         }
         o.push(']');
         if let Some(t) = self.timeout_ms {

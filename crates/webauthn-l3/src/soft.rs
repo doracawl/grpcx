@@ -65,7 +65,10 @@ fn str_at<'v>(v: &'v Json, path: &[&str]) -> Result<&'v str, Error> {
 fn ids(v: &Json, name: &str) -> Result<Vec<Vec<u8>>, Error> {
     match v.get(name) {
         None => Ok(Vec::new()),
-        Some(Json::Array(a)) => a.iter().map(|d| b64url::decode(str_at(d, &["id"])?)).collect(),
+        Some(Json::Array(a)) => a
+            .iter()
+            .map(|d| b64url::decode(str_at(d, &["id"])?))
+            .collect(),
         Some(_) => Err(Error::ResponseJson),
     }
 }
@@ -126,7 +129,9 @@ impl SoftAuthenticator {
         let user_id = b64url::decode(str_at(&o, &["user", "id"])?)?;
         let challenge = str_at(&o, &["challenge"])?;
         let es256 = match o.get("pubKeyCredParams") {
-            Some(Json::Array(a)) => a.iter().any(|p| p.get("alg").and_then(Json::as_i64) == Some(-7)),
+            Some(Json::Array(a)) => a
+                .iter()
+                .any(|p| p.get("alg").and_then(Json::as_i64) == Some(-7)),
             _ => false,
         };
         if !es256 {

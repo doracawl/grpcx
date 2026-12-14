@@ -118,7 +118,10 @@ fn cross_origin_needs_an_accepted_top_origin() {
     // §16.4 sets crossOrigin without topOrigin: refused, since the top
     // origin cannot be checked
     assert_eq!(register(&w3c_vectors::S16_4).unwrap_err(), Error::TopOrigin);
-    assert_eq!(authenticate(&w3c_vectors::S16_4).unwrap_err(), Error::TopOrigin);
+    assert_eq!(
+        authenticate(&w3c_vectors::S16_4).unwrap_err(),
+        Error::TopOrigin
+    );
     // §16.5 names https://example.com, which these tests accept
     register(&w3c_vectors::S16_5).unwrap();
     authenticate(&w3c_vectors::S16_5).unwrap();

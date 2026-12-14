@@ -63,7 +63,11 @@ fn main() -> std::io::Result<()> {
         let mut stream = stream?;
         let (path, body) = read_request(&mut stream)?;
         let (status, reply) = handle(&rp, &mut state, &path, &body);
-        let ctype = if path == "/" { "text/html" } else { "application/json" };
+        let ctype = if path == "/" {
+            "text/html"
+        } else {
+            "application/json"
+        };
         write!(
             stream,
             "HTTP/1.1 {status}\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",

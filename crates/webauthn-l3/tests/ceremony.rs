@@ -13,7 +13,11 @@ fn rp() -> RelyingParty {
 }
 
 // register through the JSON round trip a caller with a store would make
-fn enroll(rp: &RelyingParty, a: &mut SoftAuthenticator, exclude: &[Vec<u8>]) -> Result<Passkey, Error> {
+fn enroll(
+    rp: &RelyingParty,
+    a: &mut SoftAuthenticator,
+    exclude: &[Vec<u8>],
+) -> Result<Passkey, Error> {
     let (options, pending) = rp.start_registration(b"user-1", "alice", "Alice", exclude)?;
     let pending = PendingRegistration::from_json(pending.to_json().as_bytes())?;
     let answer = a.register(&options)?;
@@ -35,7 +39,9 @@ fn register_then_log_in_twice() {
         let (options, pending) = rp.start_authentication(std::slice::from_ref(&pk)).unwrap();
         let pending = PendingAuthentication::from_json(pending.to_json().as_bytes()).unwrap();
         let answer = a.authenticate(&options).unwrap();
-        let res = rp.finish_authentication(answer.as_bytes(), &pending).unwrap();
+        let res = rp
+            .finish_authentication(answer.as_bytes(), &pending)
+            .unwrap();
         assert_eq!(res.credential_id, pk.id);
         assert_eq!(res.sign_count, expected);
         assert!(res.user_verified && !res.counter_regressed());
@@ -52,7 +58,9 @@ fn counter_regression_is_left_to_the_caller() {
     pk.sign_count = 50;
     let (options, pending) = rp.start_authentication(std::slice::from_ref(&pk)).unwrap();
     let answer = a.authenticate(&options).unwrap();
-    let res = rp.finish_authentication(answer.as_bytes(), &pending).unwrap();
+    let res = rp
+        .finish_authentication(answer.as_bytes(), &pending)
+        .unwrap();
     assert!(res.counter_regressed());
     assert_eq!(res.sign_count_status, SignCount::NotIncreased);
     // the stored counter never moves back
@@ -78,32 +86,46 @@ fn finish_refuses_what_start_did_not_offer() {
         .raw_id;
     pending.exclude.push(new_id);
     assert_eq!(
-        rp.finish_registration(answer.as_bytes(), &pending).unwrap_err(),
+        rp.finish_registration(answer.as_bytes(), &pending)
+            .unwrap_err(),
         Error::CredentialExcluded
     );
 
     // an answer from a credential that was not offered
     let mut other = SoftAuthenticator::new(ORIGIN);
     let second = enroll(&rp, &mut other, &[]).unwrap();
-    let (_, pending) = rp.start_authentication(std::slice::from_ref(&first)).unwrap();
-    let (options2, _) = rp.start_authentication(std::slice::from_ref(&second)).unwrap();
+    let (_, pending) = rp
+        .start_authentication(std::slice::from_ref(&first))
+        .unwrap();
+    let (options2, _) = rp
+        .start_authentication(std::slice::from_ref(&second))
+        .unwrap();
     let answer = other.authenticate(&options2).unwrap();
     assert_eq!(
-        rp.finish_authentication(answer.as_bytes(), &pending).unwrap_err(),
+        rp.finish_authentication(answer.as_bytes(), &pending)
+            .unwrap_err(),
         Error::UnknownCredential
     );
     // an answer to another challenge
-    let (options_a, _) = rp.start_authentication(std::slice::from_ref(&first)).unwrap();
-    let (_, pending_b) = rp.start_authentication(std::slice::from_ref(&first)).unwrap();
+    let (options_a, _) = rp
+        .start_authentication(std::slice::from_ref(&first))
+        .unwrap();
+    let (_, pending_b) = rp
+        .start_authentication(std::slice::from_ref(&first))
+        .unwrap();
     let answer = a.authenticate(&options_a).unwrap();
     assert_eq!(
-        rp.finish_authentication(answer.as_bytes(), &pending_b).unwrap_err(),
+        rp.finish_authentication(answer.as_bytes(), &pending_b)
+            .unwrap_err(),
         Error::Challenge
     );
     // UV is required by default
     let mut no_uv = SoftAuthenticator::new(ORIGIN);
     no_uv.user_verified = false;
-    assert_eq!(enroll(&rp, &mut no_uv, &[]).unwrap_err(), Error::UserVerified);
+    assert_eq!(
+        enroll(&rp, &mut no_uv, &[]).unwrap_err(),
+        Error::UserVerified
+    );
     let mut lax = rp.clone();
     lax.user_verification = UserVerification::Preferred;
     assert!(enroll(&lax, &mut no_uv, &[]).is_ok());
@@ -117,7 +139,10 @@ fn discoverable_login() {
     let (options, pending) = rp.start_authentication(&[]).unwrap();
     assert!(options.contains(r#""allowCredentials":[]"#));
     let answer = a.authenticate(&options).unwrap();
-    assert_eq!(webauthn_l3::credential_id(answer.as_bytes()).unwrap(), pk.id);
+    assert_eq!(
+        webauthn_l3::credential_id(answer.as_bytes()).unwrap(),
+        pk.id
+    );
     let res = rp
         .finish_discoverable_authentication(answer.as_bytes(), &pending, &pk)
         .unwrap();
@@ -178,19 +203,44 @@ fn stored_json_is_versioned_and_strict() {
     ] {
         let bad = json.replacen(from, to, 1);
         assert_ne!(bad, json, "{from}");
-        assert_eq!(Passkey::from_json(bad.as_bytes()).unwrap_err(), Error::StoredJson, "{from}");
+        assert_eq!(
+            Passkey::from_json(bad.as_bytes()).unwrap_err(),
+            Error::StoredJson,
+            "{from}"
+        );
     }
-    let no_user = json.replacen(&format!(r#""userId":"{}""#, b64url::encode(b"user-1")), r#""userId":null"#, 1);
-    assert_eq!(Passkey::from_json(no_user.as_bytes()).unwrap().user_id, None);
+    let no_user = json.replacen(
+        &format!(r#""userId":"{}""#, b64url::encode(b"user-1")),
+        r#""userId":null"#,
+        1,
+    );
+    assert_eq!(
+        Passkey::from_json(no_user.as_bytes()).unwrap().user_id,
+        None
+    );
 
-    let (_, pr) = rp.start_registration(b"u", "a", "A", &[vec![5; 16]]).unwrap();
-    assert_eq!(PendingRegistration::from_json(pr.to_json().as_bytes()).unwrap(), pr);
+    let (_, pr) = rp
+        .start_registration(b"u", "a", "A", &[vec![5; 16]])
+        .unwrap();
+    assert_eq!(
+        PendingRegistration::from_json(pr.to_json().as_bytes()).unwrap(),
+        pr
+    );
     let bad = pr.to_json().replacen("-257", "-36", 1);
-    assert_eq!(PendingRegistration::from_json(bad.as_bytes()).unwrap_err(), Error::StoredJson);
+    assert_eq!(
+        PendingRegistration::from_json(bad.as_bytes()).unwrap_err(),
+        Error::StoredJson
+    );
     let bad = pr.to_json().replacen("required", "always", 1);
-    assert_eq!(PendingRegistration::from_json(bad.as_bytes()).unwrap_err(), Error::StoredJson);
+    assert_eq!(
+        PendingRegistration::from_json(bad.as_bytes()).unwrap_err(),
+        Error::StoredJson
+    );
     let (_, pa) = rp.start_authentication(&[pk.clone(), pk]).unwrap();
-    assert_eq!(PendingAuthentication::from_json(pa.to_json().as_bytes()).unwrap(), pa);
+    assert_eq!(
+        PendingAuthentication::from_json(pa.to_json().as_bytes()).unwrap(),
+        pa
+    );
 }
 
 #[test]
@@ -201,7 +251,9 @@ fn passkey_from_existing_cose_keys() {
     assert!(matches!(pk.public_key, CredentialPublicKey::Es256 { .. }));
     assert_eq!(pk.public_key.to_cose(), ec2);
     // RSA 2048 with e = 65537
-    let n: Vec<u8> = std::iter::once(0xc1).chain(std::iter::repeat_n(0x5b, 255)).collect();
+    let n: Vec<u8> = std::iter::once(0xc1)
+        .chain(std::iter::repeat_n(0x5b, 255))
+        .collect();
     let rsa = cbor::encode(&cbor::Value::Map(vec![
         (cbor::Value::Unsigned(1), cbor::Value::Unsigned(3)),
         (cbor::Value::Unsigned(3), cbor::Value::Negative(256)),
@@ -253,9 +305,13 @@ fn fixed_vectors_verify() {
 #[test]
 fn sign_count_cases_of_6_1_1() {
     let rp = rp();
-    for (stored, new, regressed, stored_after) in
-        [(0, 0, false, 0), (0, 5, false, 5), (5, 5, true, 5), (5, 3, true, 5), (5, 0, true, 5)]
-    {
+    for (stored, new, regressed, stored_after) in [
+        (0, 0, false, 0),
+        (0, 5, false, 5),
+        (5, 5, true, 5),
+        (5, 3, true, 5),
+        (5, 0, true, 5),
+    ] {
         let mut a = SoftAuthenticator::new(ORIGIN);
         a.counter_step = 0;
         let mut pk = enroll(&rp, &mut a, &[]).unwrap();
@@ -263,7 +319,9 @@ fn sign_count_cases_of_6_1_1() {
         a.credentials[0].sign_count = new;
         let (options, pending) = rp.start_authentication(std::slice::from_ref(&pk)).unwrap();
         let answer = a.authenticate(&options).unwrap();
-        let res = rp.finish_authentication(answer.as_bytes(), &pending).unwrap();
+        let res = rp
+            .finish_authentication(answer.as_bytes(), &pending)
+            .unwrap();
         assert_eq!(res.sign_count, new, "{stored} -> {new}");
         assert_eq!(res.counter_regressed(), regressed, "{stored} -> {new}");
         let changed = pk.update(&res);
@@ -283,7 +341,9 @@ fn a_parallel_login_cannot_move_the_counter_back() {
     pk.sign_count = 20;
     a.credentials[0].sign_count = 14;
     let answer = a.authenticate(&options).unwrap();
-    let stale = rp.finish_authentication(answer.as_bytes(), &pending).unwrap();
+    let stale = rp
+        .finish_authentication(answer.as_bytes(), &pending)
+        .unwrap();
     assert_eq!((stale.sign_count, stale.counter_regressed()), (15, false));
     assert!(!pk.update(&stale));
     assert_eq!(pk.sign_count, 20);
@@ -303,8 +363,14 @@ fn a_parallel_login_cannot_move_the_counter_back() {
 #[test]
 fn user_handle_size_is_checked() {
     let rp = rp();
-    assert_eq!(rp.start_registration(&[], "a", "A", &[]).unwrap_err(), Error::UserId);
-    assert_eq!(rp.start_registration(&[1; 65], "a", "A", &[]).unwrap_err(), Error::UserId);
+    assert_eq!(
+        rp.start_registration(&[], "a", "A", &[]).unwrap_err(),
+        Error::UserId
+    );
+    assert_eq!(
+        rp.start_registration(&[1; 65], "a", "A", &[]).unwrap_err(),
+        Error::UserId
+    );
     assert!(rp.start_registration(&[1; 64], "a", "A", &[]).is_ok());
 }
 
@@ -326,7 +392,10 @@ fn rsa_keys_outside_2048_to_8192_bits_are_refused() {
         );
     }
     for len in [256, 1024] {
-        assert!(CredentialPublicKey::from_cose(&key(&vec![0xc1; len])).is_ok(), "{len}");
+        assert!(
+            CredentialPublicKey::from_cose(&key(&vec![0xc1; len])).is_ok(),
+            "{len}"
+        );
     }
 }
 
