@@ -146,7 +146,6 @@ impl Shared {
     }
 
     /// Bytes received so far.
-    #[cfg(any(feature = "transport-ws-mux", feature = "transport-wt"))]
     pub(crate) fn in_total(&self) -> u64 {
         self.lock().in_total
     }
