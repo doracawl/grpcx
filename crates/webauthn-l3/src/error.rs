@@ -110,7 +110,9 @@ impl fmt::Display for Error {
             Error::ResponseJson => f.write_str("malformed credential JSON"),
             Error::StoredJson => f.write_str("malformed or unknown-version stored state"),
             Error::CredentialExcluded => f.write_str("credential is in the exclude list"),
-            Error::UnknownCredential => f.write_str("credential not offered for this authentication"),
+            Error::UnknownCredential => {
+                f.write_str("credential not offered for this authentication")
+            }
             Error::ClientDataJson => f.write_str("malformed clientDataJSON"),
             Error::ClientDataType => f.write_str("clientDataJSON.type mismatch"),
             Error::Challenge => f.write_str("challenge mismatch"),

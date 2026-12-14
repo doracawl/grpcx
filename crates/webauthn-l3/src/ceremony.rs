@@ -14,6 +14,7 @@
 //! - expire it, for example with the store's time-to-live set to the
 //!   options' `timeout`.
 
+use crate::Error;
 use crate::assertion::{
     AssertionExpectation, AssertionResponse, CredentialRecord, SignCount, check_identity,
     verify_signed_data,
@@ -23,9 +24,8 @@ use crate::options::{
     CreationOptions, CredentialDescriptor, RequestOptions, ResidentKey, UserVerification,
     new_challenge,
 };
-use crate::registration::{RegistrationExpectation, RegistrationResponse, verify_registration};
-use crate::Error;
 pub use crate::passkey::Passkey;
+use crate::registration::{RegistrationExpectation, RegistrationResponse, verify_registration};
 use alloc::string::String;
 use alloc::vec::Vec;
 

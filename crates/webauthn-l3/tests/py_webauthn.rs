@@ -36,7 +36,8 @@ fn register(s: &Sample) -> Result<webauthn_l3::RegisteredCredential, Error> {
 fn authenticate(s: &Sample, uv: bool) -> Result<webauthn_l3::AssertionOutcome, Error> {
     let origins = vec!["http://localhost:5000".to_string()];
     let challenge = b64url::decode(s.challenge).unwrap();
-    let key = CredentialPublicKey::from_cose(&b64url::decode(s.credential_public_key.unwrap()).unwrap())?;
+    let key =
+        CredentialPublicKey::from_cose(&b64url::decode(s.credential_public_key.unwrap()).unwrap())?;
     let resp = AssertionResponse::from_json(s.credential.as_bytes())?;
     verify_assertion(
         &AssertionExpectation {
@@ -84,13 +85,18 @@ fn packed_attestation_with_a_certificate_is_refused() {
 #[test]
 fn assertions_from_browsers_verify() {
     let o = authenticate(&AUTH_ES256, false).unwrap();
-    assert_eq!((o.sign_count, o.sign_count_status), (78, SignCount::Increased));
+    assert_eq!(
+        (o.sign_count, o.sign_count_status),
+        (78, SignCount::Increased)
+    );
     assert!(!o.user_verified);
     let o = authenticate(&AUTH_RS256, true).unwrap();
     assert_eq!(o.sign_count, 1);
     assert!(o.user_verified);
     assert!(matches!(
-        CredentialPublicKey::from_cose(&b64url::decode(AUTH_RS256.credential_public_key.unwrap()).unwrap()),
+        CredentialPublicKey::from_cose(
+            &b64url::decode(AUTH_RS256.credential_public_key.unwrap()).unwrap()
+        ),
         Ok(CredentialPublicKey::Rs256 { .. })
     ));
     let o = authenticate(&AUTH_EDDSA, false).unwrap();
@@ -99,8 +105,14 @@ fn assertions_from_browsers_verify() {
 
 #[test]
 fn assertions_that_must_fail() {
-    assert_eq!(authenticate(&AUTH_WRONG_KEY, true).unwrap_err(), Error::Signature);
-    assert_eq!(authenticate(&AUTH_UV_CLEAR, true).unwrap_err(), Error::UserVerified);
+    assert_eq!(
+        authenticate(&AUTH_WRONG_KEY, true).unwrap_err(),
+        Error::Signature
+    );
+    assert_eq!(
+        authenticate(&AUTH_UV_CLEAR, true).unwrap_err(),
+        Error::UserVerified
+    );
     let mut stale = AUTH_ES256;
     stale.sign_count = 78;
     assert_eq!(

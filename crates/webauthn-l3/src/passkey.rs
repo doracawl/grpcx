@@ -75,4 +75,3 @@ impl Passkey {
         *self != before
     }
 }
-

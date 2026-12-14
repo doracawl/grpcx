@@ -4,7 +4,9 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use webauthn_l3::assertion::{AssertionExpectation, CredentialRecord, SignCount, verify_signed_data};
+use webauthn_l3::assertion::{
+    AssertionExpectation, CredentialRecord, SignCount, verify_signed_data,
+};
 use webauthn_l3::{CredentialPublicKey, Error};
 
 /// The output of a WebAuthn `get()` call, as the client hands it over.

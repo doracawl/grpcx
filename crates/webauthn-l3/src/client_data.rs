@@ -79,7 +79,10 @@ impl CollectedClientData {
         if self.type_ != expected_type {
             return Err(Error::ClientDataType);
         }
-        if !constant_time_eq(self.challenge.as_bytes(), b64url::encode(challenge).as_bytes()) {
+        if !constant_time_eq(
+            self.challenge.as_bytes(),
+            b64url::encode(challenge).as_bytes(),
+        ) {
             return Err(Error::Challenge);
         }
         if !origins.contains(&self.origin) {

@@ -107,7 +107,10 @@ impl CredentialPublicKey {
     /// As [`CredentialPublicKey::from_cose`].
     pub fn from_cbor(v: &Value<'_>) -> Result<Self, Error> {
         let map = v.as_map().ok_or(Error::CoseKey)?;
-        if map.iter().any(|(k, _)| k.as_i64().is_none() && k.as_text().is_none()) {
+        if map
+            .iter()
+            .any(|(k, _)| k.as_i64().is_none() && k.as_text().is_none())
+        {
             return Err(Error::CoseKey);
         }
         let int = |label| v.get_int(label).map(|x| x.as_i64().ok_or(Error::CoseKey));
@@ -157,7 +160,10 @@ impl CredentialPublicKey {
                 }
             }
             KTY_RSA => {
-                if map.iter().any(|(k, _)| matches!(k.as_i64(), Some(-12..=-3))) {
+                if map
+                    .iter()
+                    .any(|(k, _)| matches!(k.as_i64(), Some(-12..=-3)))
+                {
                     return Err(Error::CoseKey);
                 }
                 let n = bytes(CRV_OR_N).ok_or(Error::CoseKey)??;
@@ -177,9 +183,7 @@ impl CredentialPublicKey {
                         e: e.to_vec(),
                     }),
                     // PS256..PS512, RS384, RS512, RS1
-                    -37 | -38 | -39 | -258 | -259 | -65535 => {
-                        Err(Error::UnsupportedAlgorithm(alg))
-                    }
+                    -37 | -38 | -39 | -258 | -259 | -65535 => Err(Error::UnsupportedAlgorithm(alg)),
                     _ => Err(not_for_kty(alg)),
                 }
             }
@@ -265,15 +269,13 @@ impl CredentialPublicKey {
                 let mut point = [4u8; 65];
                 point[1..33].copy_from_slice(x);
                 point[33..].copy_from_slice(y);
-                UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_ASN1, &point)
-                    .verify(msg, sig)
+                UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_ASN1, &point).verify(msg, sig)
             }
             CredentialPublicKey::Es384 { x, y } => {
                 let mut point = [4u8; 97];
                 point[1..49].copy_from_slice(x);
                 point[49..].copy_from_slice(y);
-                UnparsedPublicKey::new(&signature::ECDSA_P384_SHA384_ASN1, &point)
-                    .verify(msg, sig)
+                UnparsedPublicKey::new(&signature::ECDSA_P384_SHA384_ASN1, &point).verify(msg, sig)
             }
             CredentialPublicKey::Ed25519 { x } => {
                 UnparsedPublicKey::new(&signature::ED25519, x).verify(msg, sig)

@@ -88,7 +88,10 @@ fn a_fresh_assertion_passes_and_counts() {
     let mut s = setup(|_| {});
     let r = s.assert(&[s.id.clone()]);
     let o = s.verify(&r, 1, Some(false), true).unwrap();
-    assert_eq!((o.sign_count, o.sign_count_status), (2, SignCount::Increased));
+    assert_eq!(
+        (o.sign_count, o.sign_count_status),
+        (2, SignCount::Increased)
+    );
     assert!(o.user_verified && !o.backup_eligible && !o.backup_state);
 }
 
@@ -117,11 +120,17 @@ fn sign_count_that_does_not_increase_is_reported_not_swallowed() {
 fn flag_rules() {
     let mut s = setup(|a| a.user_present = false);
     let r = s.assert(&[s.id.clone()]);
-    assert_eq!(s.verify(&r, 0, None, false).unwrap_err(), Error::UserPresent);
+    assert_eq!(
+        s.verify(&r, 0, None, false).unwrap_err(),
+        Error::UserPresent
+    );
 
     let mut s = setup(|a| a.user_verified = false);
     let r = s.assert(&[s.id.clone()]);
-    assert_eq!(s.verify(&r, 0, None, true).unwrap_err(), Error::UserVerified);
+    assert_eq!(
+        s.verify(&r, 0, None, true).unwrap_err(),
+        Error::UserVerified
+    );
     assert!(s.verify(&r, 0, None, false).is_ok());
 
     let mut s = setup(|a| a.backup_state = true);
@@ -169,16 +178,28 @@ fn client_data_and_rp_rules() {
             &r,
         )
     };
-    assert_eq!(run("example.com", ORIGIN, &CHALLENGE).unwrap_err(), Error::RpIdHash);
-    assert_eq!(run(RP, "https://example.com", &CHALLENGE).unwrap_err(), Error::Origin);
+    assert_eq!(
+        run("example.com", ORIGIN, &CHALLENGE).unwrap_err(),
+        Error::RpIdHash
+    );
+    assert_eq!(
+        run(RP, "https://example.com", &CHALLENGE).unwrap_err(),
+        Error::Origin
+    );
     assert_eq!(run(RP, ORIGIN, &[9; 31]).unwrap_err(), Error::Challenge);
-    assert_eq!(run(RP, ORIGIN, &[9; 8]).unwrap_err(), Error::ChallengeTooShort);
+    assert_eq!(
+        run(RP, ORIGIN, &[9; 8]).unwrap_err(),
+        Error::ChallengeTooShort
+    );
     let mut wrong_type = r.clone();
     wrong_type.client_data_json = String::from_utf8(r.client_data_json.clone())
         .unwrap()
         .replace("webauthn.get", "webauthn.create")
         .into_bytes();
-    assert_eq!(s.verify(&wrong_type, 0, None, true).unwrap_err(), Error::ClientDataType);
+    assert_eq!(
+        s.verify(&wrong_type, 0, None, true).unwrap_err(),
+        Error::ClientDataType
+    );
     let _ = origins;
 }
 
@@ -190,7 +211,10 @@ fn data_and_signature_rules() {
     for i in 0..r.authenticator_data.len() {
         let mut bad = r.clone();
         bad.authenticator_data[i] ^= 0x01;
-        assert!(s.verify(&bad, 0, None, false).is_err(), "authenticatorData[{i}]");
+        assert!(
+            s.verify(&bad, 0, None, false).is_err(),
+            "authenticatorData[{i}]"
+        );
     }
     for i in 0..r.signature.len() {
         let mut bad = r.clone();
@@ -215,11 +239,17 @@ fn data_and_signature_rules() {
     ));
     let mut long = r.clone();
     long.authenticator_data.push(0);
-    assert_eq!(s.verify(&long, 0, None, true).unwrap_err(), Error::AuthenticatorData);
+    assert_eq!(
+        s.verify(&long, 0, None, true).unwrap_err(),
+        Error::AuthenticatorData
+    );
     let mut ed = r;
     ed.authenticator_data[32] |= 0x80;
     ed.authenticator_data.extend_from_slice(&[0xa0, 0xa0]);
-    assert_eq!(s.verify(&ed, 0, None, true).unwrap_err(), Error::AuthenticatorData);
+    assert_eq!(
+        s.verify(&ed, 0, None, true).unwrap_err(),
+        Error::AuthenticatorData
+    );
 }
 
 #[test]
@@ -227,7 +257,10 @@ fn identity_rules() {
     let mut s = setup(|_| {});
     let r = s.assert(&[]);
     let id = s.id.clone();
-    assert_eq!(check_identity(&r, &id, std::slice::from_ref(&id), Some(b"user")), Ok(()));
+    assert_eq!(
+        check_identity(&r, &id, std::slice::from_ref(&id), Some(b"user")),
+        Ok(())
+    );
     assert_eq!(
         check_identity(&r, &[0; 32], std::slice::from_ref(&id), Some(b"user")),
         Err(Error::CredentialIdMismatch)
@@ -244,8 +277,14 @@ fn identity_rules() {
     assert_eq!(check_identity(&r, &id, &[], None), Err(Error::UserHandle));
     let mut anonymous = r.clone();
     anonymous.user_handle = None;
-    assert_eq!(check_identity(&anonymous, &id, &[], Some(b"user")), Err(Error::UserHandle));
-    assert_eq!(check_identity(&anonymous, &id, std::slice::from_ref(&id), Some(b"user")), Ok(()));
+    assert_eq!(
+        check_identity(&anonymous, &id, &[], Some(b"user")),
+        Err(Error::UserHandle)
+    );
+    assert_eq!(
+        check_identity(&anonymous, &id, std::slice::from_ref(&id), Some(b"user")),
+        Ok(())
+    );
 }
 
 #[test]
@@ -261,19 +300,37 @@ fn response_json_rules() {
     assert!(AssertionResponse::from_json(json.as_bytes()).is_ok());
     let id = b64url::encode(&s.id);
     for (from, to, want) in [
-        (r#""type":"public-key""#, r#""type":"x""#, Error::ResponseJson),
-        (&format!(r#""id":"{id}""#)[..], r#""id":"AAAA""#, Error::ResponseJson),
+        (
+            r#""type":"public-key""#,
+            r#""type":"x""#,
+            Error::ResponseJson,
+        ),
+        (
+            &format!(r#""id":"{id}""#)[..],
+            r#""id":"AAAA""#,
+            Error::ResponseJson,
+        ),
         (r#""userHandle":""#, r#""userHandle":"="#, Error::Base64),
         (r#""signature":""#, r#""signature":"+"#, Error::Base64),
-        (r#""authenticatorData""#, r#""authData""#, Error::ResponseJson),
+        (
+            r#""authenticatorData""#,
+            r#""authData""#,
+            Error::ResponseJson,
+        ),
     ] {
         let bad = json.replacen(from, to, 1);
         assert_ne!(bad, json, "{from}");
-        assert_eq!(AssertionResponse::from_json(bad.as_bytes()).unwrap_err(), want, "{from}");
+        assert_eq!(
+            AssertionResponse::from_json(bad.as_bytes()).unwrap_err(),
+            want,
+            "{from}"
+        );
     }
     let null_handle = json.replacen(r#""userHandle":""#, r#""userHandle":null,"u":""#, 1);
     assert_eq!(
-        AssertionResponse::from_json(null_handle.as_bytes()).unwrap().user_handle,
+        AssertionResponse::from_json(null_handle.as_bytes())
+            .unwrap()
+            .user_handle,
         None
     );
 }
